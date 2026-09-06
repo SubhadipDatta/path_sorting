@@ -1,7 +1,7 @@
 Plugin Builder Results
 
 Your plugin PathSorting was created in:
-    C:/Users/subha/Desktop\path_sorting
+    C:/Users/subha/Documents\path_sorting
 
 Your QGIS plugin directory is located at:
     C:/Users/subha/AppData/Roaming/QGIS/QGIS3/profiles/default/python/plugins

@@ -5,12 +5,12 @@
 [general]
 name=Path Sorting
 qgisMinimumVersion=3.0
-description=Change line direction
-version=0.2
+description=Reverses connected line features to ensure their end points are aligned with the corresponding point layer features.
+version=0.4
 author=Subhadip Datta, Rakesh Kr. Giri
-email=subhadipdatta007@gmail.com
+email=mr.subhadip.work@gmail.com
 
-about=Change line direction, if its end point intersect with a point in another pointlayer.
+about=Path Sorting is a QGIS plugin designed to standardize the direction of connected line features using a reference point layer. It identifies lines connected to the specified point features and reverses their geometry when necessary, ensuring that the line end point connects to the point while the start point extends in the opposite direction. The plugin is particularly useful for organizing directional utility networks such as electrical, telephone, and other distribution systems.
 
 tracker=https://github.com/SubhadipDatta/path_sorting/issues
 repository=https://github.com/SubhadipDatta/path_sorting
@@ -23,7 +23,7 @@ hasProcessingProvider=no
 # changelog=
 
 # Tags are comma separated with spaces allowed
-tags=shapefile, line, point, swap, qgis
+tags=python
 
 homepage=https://github.com/SubhadipDatta/path_sorting/wiki
 category=Vector

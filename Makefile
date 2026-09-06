@@ -1,12 +1,12 @@
-i#/***************************************************************************
+#/***************************************************************************
 # PathSorting
 #
-# Change line direction
+# Automatically corrects line directions in connected utility networks using a source point layer.
 #							 -------------------
-#		begin				: 2021-02-16
+#		begin				: 2026-09-06
 #		git sha				: $Format:%H$
-#		copyright			: (C) 2021 by Subhadip Datta, Rakesh Kr. Giri
-#		email				: subhadipdatta007@gmail.com, rakeshgiri463@gmail.com
+#		copyright			: (C) 2026 by Subhadip Datta, Rakesh Kr. Giri
+#		email				: mr.subhadip.work@gmail.com
 # ***************************************************************************/
 #
 #/***************************************************************************
@@ -52,18 +52,16 @@ EXTRAS = metadata.txt icon.png
 
 EXTRA_DIRS =
 
-COMPILED_RESOURCE_FILES = resources.py
+PEP8EXCLUDE=pydev,conf.py,third_party,ui
 
-PEP8EXCLUDE=pydev,resources.py,conf.py,third_party,ui
-
-# QGISDIR points to the location where your plugin should be installed.
-# This varies by platform, relative to your HOME directory:
-#	* Linux:
-#	  .local/share/QGIS/QGIS3/profiles/default/python/plugins/
-#	* Mac OS X:
-#	  Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins
-#	* Windows:
-#	  AppData\Roaming\QGIS\QGIS3\profiles\default\python\plugins'
+# QGISDIR is the absolute path to your QGIS Python plugins directory.
+# It is set automatically based on your OS and QGIS version:
+#	* Linux QGIS3:   ~/.local/share/QGIS/QGIS3/profiles/default/python/plugins
+#	* Linux QGIS4:   ~/.local/share/QGIS/QGIS4/profiles/default/python/plugins
+#	* Mac OS X QGIS3: ~/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins
+#	* Mac OS X QGIS4: ~/Library/Application Support/QGIS/QGIS4/profiles/default/python/plugins
+#	* Windows QGIS3: %APPDATA%\QGIS\QGIS3\profiles\default\python\plugins
+#	* Windows QGIS4: %APPDATA%\QGIS\QGIS4\profiles\default\python\plugins
 
 QGISDIR=C:\Users\subha\AppData/Roaming/QGIS/QGIS3/profiles/default/python/plugins
 
@@ -73,9 +71,7 @@ QGISDIR=C:\Users\subha\AppData/Roaming/QGIS/QGIS3/profiles/default/python/plugin
 
 HELP = help/build/html
 
-PLUGIN_UPLOAD = $(c)/plugin_upload.py
-
-RESOURCE_SRC=$(shell grep '^ *<file' resources.qrc | sed 's@</file>@@g;s/.*>//g' | tr '\n' ' ')
+PLUGIN_UPLOAD = $(c)/scripts/plugin_upload.py
 
 .PHONY: default
 default:
@@ -86,15 +82,10 @@ default:
 	@echo You can install pb_tool using: pip install pb_tool
 	@echo See https://g-sherman.github.io/plugin_build_tool/ for info. 
 
-compile: $(COMPILED_RESOURCE_FILES)
-
-%.py : %.qrc $(RESOURCES_SRC)
-	pyrcc5 -o $*.py  $<
-
 %.qm : %.ts
 	$(LRELEASE) $<
 
-test: compile transcompile
+test: transcompile
 	@echo
 	@echo "----------------------"
 	@echo "Regression Test Suite"
@@ -112,23 +103,19 @@ test: compile transcompile
 	@echo "e.g. source run-env-linux.sh <path to qgis install>; make test"
 	@echo "----------------------"
 
-deploy: compile doc transcompile
+deploy: transcompile doc
 	@echo
 	@echo "------------------------------------------"
-	@echo "Deploying plugin to your .qgis2 directory."
+	@echo "Deploying plugin to your QGIS plugins directory."
 	@echo "------------------------------------------"
-	# The deploy  target only works on unix like operating system where
-	# the Python plugin directory is located at:
-	# $HOME/$(QGISDIR)/python/plugins
-	mkdir -p $(HOME)/$(QGISDIR)/python/plugins/$(PLUGINNAME)
-	cp -vf $(PY_FILES) $(HOME)/$(QGISDIR)/python/plugins/$(PLUGINNAME)
-	cp -vf $(UI_FILES) $(HOME)/$(QGISDIR)/python/plugins/$(PLUGINNAME)
-	cp -vf $(COMPILED_RESOURCE_FILES) $(HOME)/$(QGISDIR)/python/plugins/$(PLUGINNAME)
-	cp -vf $(EXTRAS) $(HOME)/$(QGISDIR)/python/plugins/$(PLUGINNAME)
-	cp -vfr i18n $(HOME)/$(QGISDIR)/python/plugins/$(PLUGINNAME)
-	cp -vfr $(HELP) $(HOME)/$(QGISDIR)/python/plugins/$(PLUGINNAME)/help
+	mkdir -p $(QGISDIR)/$(PLUGINNAME)
+	cp -vf $(PY_FILES) $(QGISDIR)/$(PLUGINNAME)
+	$(if $(UI_FILES), cp -vf $(UI_FILES) $(QGISDIR)/$(PLUGINNAME))
+	cp -vf $(EXTRAS) $(QGISDIR)/$(PLUGINNAME)
+	cp -vfr i18n $$(HOME)/$$(QGISDIR)/python/plugins/$$(PLUGINNAME)
+	cp -vfr $$(HELP) $$(HOME)/$$(QGISDIR)/python/plugins/$$(PLUGINNAME)/help
 	# Copy extra directories if any
-	(foreach EXTRA_DIR,(EXTRA_DIRS), cp -R (EXTRA_DIR) (HOME)/(QGISDIR)/python/plugins/(PLUGINNAME)/;)
+	$(if $(EXTRA_DIRS), $(foreach EXTRA_DIR,$(EXTRA_DIRS), cp -R $(EXTRA_DIR) $(QGISDIR)/$(PLUGINNAME)/;))
 
 
 # The dclean target removes compiled python files from plugin directory
@@ -138,8 +125,8 @@ dclean:
 	@echo "-----------------------------------"
 	@echo "Removing any compiled python files."
 	@echo "-----------------------------------"
-	find $(HOME)/$(QGISDIR)/python/plugins/$(PLUGINNAME) -iname "*.pyc" -delete
-	find $(HOME)/$(QGISDIR)/python/plugins/$(PLUGINNAME) -iname ".git" -prune -exec rm -Rf {} \;
+	find $(QGISDIR)/$(PLUGINNAME) -iname "*.pyc" -delete
+	find $(QGISDIR)/$(PLUGINNAME) -iname ".git" -prune -exec rm -Rf {} \;
 
 
 derase:
@@ -147,7 +134,7 @@ derase:
 	@echo "-------------------------"
 	@echo "Removing deployed plugin."
 	@echo "-------------------------"
-	rm -Rf $(HOME)/$(QGISDIR)/python/plugins/$(PLUGINNAME)
+	rm -Rf $(QGISDIR)/$(PLUGINNAME)
 
 zip: deploy dclean
 	@echo
@@ -157,14 +144,17 @@ zip: deploy dclean
 	# The zip target deploys the plugin and creates a zip file with the deployed
 	# content. You can then upload the zip file on http://plugins.qgis.org
 	rm -f $(PLUGINNAME).zip
-	cd $(HOME)/$(QGISDIR)/python/plugins; zip -9r $(CURDIR)/$(PLUGINNAME).zip $(PLUGINNAME)
+	cd $(QGISDIR); zip -9r $(CURDIR)/$(PLUGINNAME).zip $(PLUGINNAME)
 
-package: compile
+package:
 	# Create a zip package of the plugin named $(PLUGINNAME).zip.
 	# This requires use of git (your plugin development directory must be a
 	# git repository).
 	# To use, pass a valid commit or tag as follows:
 	#   make package VERSION=Version_0.3.2
+ifeq ($(VERSION),)
+	@echo "ERROR: No VERSION specified. Usage: make package VERSION=Version_0.3.2"
+else
 	@echo
 	@echo "------------------------------------"
 	@echo "Exporting plugin to zip package.	"
@@ -172,6 +162,7 @@ package: compile
 	rm -f $(PLUGINNAME).zip
 	git archive --prefix=$(PLUGINNAME)/ -o $(PLUGINNAME).zip $(VERSION)
 	echo "Created package: $(PLUGINNAME).zip"
+endif
 
 upload: zip
 	@echo
@@ -205,10 +196,10 @@ transclean:
 
 clean:
 	@echo
-	@echo "------------------------------------"
-	@echo "Removing uic and rcc generated files"
-	@echo "------------------------------------"
-	rm $(COMPILED_UI_FILES) $(COMPILED_RESOURCE_FILES)
+	@echo "----------------------------------"
+	@echo "Removing uic generated files"
+	@echo "----------------------------------"
+	rm $(COMPILED_UI_FILES)
 
 doc:
 	@echo
