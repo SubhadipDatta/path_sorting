@@ -51,17 +51,17 @@ from .direction_visual import DirectionOptionCard, OptionVisualDiagram
 HELP_HTML = """
 <b>How to Use Path Sorting</b>
 <ol style="margin-left: -16px;">
-  <li><b>Choose Line &amp; Point Layers:</b> Pick the line layer to orient and the reference point layer. Use <i>Selected lines/points only</i> to restrict processing to selected features.</li>
-  <li><b>Check Endpoint Warnings:</b> Only points touching line <i>start or end vertices</i> are used. Points on line middles/segments or unconnected points trigger a warning and are ignored.</li>
+  <li><b>Choose Line &amp; Point Layers:</b> Pick the line layer to orient and the reference point layer. Use <i>Selected line/point features only</i> to limit processing to selected features.</li>
+  <li><b>Check Endpoint Warnings:</b> Only points touching line <i>start or end vertices</i> are used. Click <i>Select &amp; Zoom Unmatched</i> to highlight points that miss endpoints—either snap them to an endpoint, increase Tolerance, or run anyway to ignore them.</li>
   <li><b>Pick Line Direction:</b> Choose <i>Towards Point</i> (end vertex touches point) or <i>From Point</i> (start vertex touches point).</li>
   <li><b>Matching &amp; Preview:</b>
     <ul style="margin-left: -16px;">
-      <li><i>Endpoint tolerance:</i> Maximum distance to treat a point as touching an endpoint (0 = exact vertex touch).</li>
-      <li><i>Propagate along connected lines:</i> Continues orienting chained downstream/upstream lines connected end-to-end.</li>
-      <li><i>Show direction arrows:</i> Temporarily draws arrowheads on the line layer (uncheck to restore original style).</li>
+      <li><i>Tolerance:</i> Distance in layer CRS units (use a Projected CRS / PCS in meters, not Geographic / degrees).</li>
+      <li><i>Follow connected line chain:</i> When ON, lines connected end-to-end (even without a point on every junction) also align along the chain.</li>
+      <li><i>Show direction arrows:</i> Temporarily draws filled orange arrowheads along lines so you can verify orientation before/after running.</li>
     </ul>
   </li>
-  <li><b>Backup &amp; Edit Safety:</b> When enabled, a GeoPackage (<code>.gpkg</code>) backup is written before edits (defaulting to the line file's folder). Leave <i>Auto-save</i> unchecked to inspect and Undo/Redo in Edit Mode before saving.</li>
+  <li><b>Backup &amp; Edit Safety:</b> When Backup is ON, a GeoPackage (<code>.gpkg</code>) copy is saved before editing (defaults to the line layer's folder) and <i>Auto-save</i> can be enabled. When Backup is OFF, <i>Auto-save</i> stays disabled and the layer remains in Edit Mode so you can Undo/Redo or discard safely.</li>
 </ol>
 """
 
@@ -166,7 +166,11 @@ class PathSortingDockWidget(QDockWidget):
 
         val_btn_row = QHBoxLayout()
         self.recheck_btn = QPushButton('Re-check Endpoints', self.validation_frame)
-        self.select_unmatched_btn = QPushButton('Select Unmatched Points', self.validation_frame)
+        self.select_unmatched_btn = QPushButton('Select && Zoom Unmatched', self.validation_frame)
+        self.select_unmatched_btn.setToolTip(
+            'Selects unmatched points on the map so you can snap them to a line endpoint, '
+            'increase Tolerance, or continue to ignore them.'
+        )
         self.select_unmatched_btn.setVisible(False)
         val_btn_row.addWidget(self.recheck_btn)
         val_btn_row.addWidget(self.select_unmatched_btn)
@@ -211,7 +215,8 @@ class PathSortingDockWidget(QDockWidget):
         self.tolerance_spin.setSingleStep(0.1)
         self.tolerance_spin.setValue(0.0)
         self.tolerance_spin.setToolTip(
-            'Distance tolerance (in line layer CRS units). 0 requires exact endpoint touch.'
+            'Distance tolerance in line layer CRS units (use a Projected CRS for meters). '
+            '0 requires exact endpoint touch.'
         )
         tol_row.addWidget(self.tolerance_spin, 1)
         self.tol_unit_label = QLabel('', opts_group)
@@ -219,19 +224,39 @@ class PathSortingDockWidget(QDockWidget):
         tol_row.addWidget(OptionVisualDiagram('tolerance', opts_group))
         opts_layout.addLayout(tol_row)
 
+        self.crs_warning_label = QLabel('', opts_group)
+        self.crs_warning_label.setWordWrap(True)
+        self.crs_warning_label.setStyleSheet('color: #c92a2a;')
+        self.crs_warning_label.setVisible(False)
+        opts_layout.addWidget(self.crs_warning_label)
+
         prop_row = QHBoxLayout()
-        self.propagate_cb = QCheckBox('Propagate along connected lines', opts_group)
+        prop_col = QVBoxLayout()
+        prop_col.setSpacing(1)
+        self.propagate_cb = QCheckBox('Follow connected line chain (multi-hop)', opts_group)
         self.propagate_cb.setToolTip(
-            'Continue orienting chained downstream/upstream lines connected end-to-end.'
+            'Also orient downstream/upstream lines connected end-to-end even when '
+            'no point sits on intermediate junctions.'
         )
-        prop_row.addWidget(self.propagate_cb, 1)
+        prop_hint = QLabel(
+            'Also aligns lines connected end-to-end beyond the first point-touched line.',
+            opts_group,
+        )
+        prop_hint.setWordWrap(True)
+        prop_hint_font = prop_hint.font()
+        prop_hint_font.setPointSize(max(7, prop_hint_font.pointSize() - 1))
+        prop_hint.setFont(prop_hint_font)
+        prop_col.addWidget(self.propagate_cb)
+        prop_col.addWidget(prop_hint)
+        prop_row.addLayout(prop_col, 1)
         prop_row.addWidget(OptionVisualDiagram('propagate', opts_group))
         opts_layout.addLayout(prop_row)
 
         arrow_row = QHBoxLayout()
         self.arrows_cb = QCheckBox('Show direction arrows on layer', opts_group)
         self.arrows_cb.setToolTip(
-            'Temporarily displays arrowheads on the line layer; uncheck to restore original style.'
+            'Temporarily displays filled orange arrowheads along the line layer; '
+            'uncheck to restore original style.'
         )
         arrow_row.addWidget(self.arrows_cb, 1)
         arrow_row.addWidget(OptionVisualDiagram('arrows', opts_group))
@@ -272,7 +297,8 @@ class PathSortingDockWidget(QDockWidget):
         backup_layout.addWidget(self.backup_location_widget)
 
         self.backup_off_note = QLabel(
-            'Backup disabled. Layer will stay in Edit Mode (Auto-save disabled).',
+            'Backup is OFF -> Auto-save is disabled to prevent accidental permanent edits. '
+            'Check "Create backup" above to enable Auto-save.',
             backup_group,
         )
         self.backup_off_note.setWordWrap(True)
@@ -400,10 +426,22 @@ class PathSortingDockWidget(QDockWidget):
     def _update_tolerance_unit(self):
         line_layer = self._current_line_layer()
         if line_layer is not None and line_layer.isValid() and line_layer.crs().isValid():
-            unit_str = QgsUnitTypes.toAbbreviatedString(line_layer.crs().mapUnits())
-            self.tol_unit_label.setText(unit_str)
+            crs = line_layer.crs()
+            unit_str = QgsUnitTypes.toAbbreviatedString(crs.mapUnits())
+            if crs.isGeographic():
+                self.tol_unit_label.setText(f'{unit_str or "deg"} (GCS)')
+                self.crs_warning_label.setText(
+                    f'Warning: Line layer CRS ({crs.authid() or "Geographic"}) is in degrees (GCS). '
+                    'Distance tolerance in meters requires a Projected CRS (PCS); '
+                    'non-zero tolerance here uses degrees.'
+                )
+                self.crs_warning_label.setVisible(True)
+            else:
+                self.tol_unit_label.setText(unit_str)
+                self.crs_warning_label.setVisible(False)
         else:
             self.tol_unit_label.setText('')
+            self.crs_warning_label.setVisible(False)
 
     def _update_backup_and_autosave_state(self):
         line_layer = self._current_line_layer()
@@ -516,8 +554,11 @@ class PathSortingDockWidget(QDockWidget):
                 parts.append(
                     f'Warning: {unmatched} of {val.total_points} point(s) do NOT touch any '
                     f'line endpoint ({len(val.segment_only_point_ids)} on line segment/middle, '
-                    f'{len(val.unconnected_point_ids)} unconnected). '
-                    'Only endpoint touches are used; unmatched points will be ignored.'
+                    f'{len(val.unconnected_point_ids)} unconnected).'
+                )
+                parts.append(
+                    'Next step: Use "Select & Zoom Unmatched" to snap/inspect them on the map '
+                    '(or raise Tolerance), or click Run to ignore them.'
                 )
             if val.ambiguous_line_ids:
                 parts.append(
@@ -546,6 +587,14 @@ class PathSortingDockWidget(QDockWidget):
         point_layer.selectByIds(ids)
         if self.iface and self.iface.mapCanvas():
             self.iface.mapCanvas().zoomToSelected(point_layer)
+        if self.iface and self.iface.messageBar():
+            self.iface.messageBar().pushMessage(
+                'Path Sorting',
+                f'Selected {len(ids)} unmatched point(s): snap them to a line endpoint '
+                'or increase Tolerance to include them, or Run to ignore them.',
+                level=message_level('Warning'),
+                duration=8,
+            )
 
     def _sync_arrow_checkbox_to_layer(self, layer):
         is_styled = layer is not None and layer.id() in self._saved_renderers
@@ -562,20 +611,39 @@ class PathSortingDockWidget(QDockWidget):
         if checked:
             if lid not in self._saved_renderers and line_layer.renderer() is not None:
                 self._saved_renderers[lid] = line_layer.renderer().clone()
-            symbol = QgsLineSymbol.createSimple({'color': '#0b7285', 'width': '0.6'})
-            marker_layer = QgsMarkerLineSymbolLayer.create({
+            symbol = QgsLineSymbol.createSimple({'color': '#0b7285', 'width': '0.7'})
+
+            # Interval arrowheads along long lines
+            interval_marker = QgsMarkerLineSymbolLayer.create({
                 'placement': 'interval',
-                'interval': '15',
+                'interval': '14',
+                'rotate': '1',
             })
-            arrow_marker = QgsSimpleMarkerSymbolLayer.create({
-                'name': 'arrowhead',
-                'size': '3.5',
+            arrow_interval = QgsSimpleMarkerSymbolLayer.create({
+                'name': 'filled_arrowhead',
+                'size': '4.2',
                 'color': '#d9480f',
                 'outline_color': '#ffffff',
-                'outline_width': '0.3',
+                'outline_width': '0.35',
             })
-            marker_layer.subSymbol().changeSymbolLayer(0, arrow_marker)
-            symbol.appendSymbolLayer(marker_layer)
+            interval_marker.subSymbol().changeSymbolLayer(0, arrow_interval)
+            symbol.appendSymbolLayer(interval_marker)
+
+            # Central arrowhead ensures short segments also show a clear arrow
+            center_marker = QgsMarkerLineSymbolLayer.create({
+                'placement': 'centralpoint',
+                'rotate': '1',
+            })
+            arrow_center = QgsSimpleMarkerSymbolLayer.create({
+                'name': 'filled_arrowhead',
+                'size': '4.4',
+                'color': '#d9480f',
+                'outline_color': '#ffffff',
+                'outline_width': '0.35',
+            })
+            center_marker.subSymbol().changeSymbolLayer(0, arrow_center)
+            symbol.appendSymbolLayer(center_marker)
+
             line_layer.setRenderer(QgsSingleSymbolRenderer(symbol))
         else:
             prev = self._saved_renderers.pop(lid, None)
@@ -619,9 +687,19 @@ class PathSortingDockWidget(QDockWidget):
 
         self._run_validation()
         val = self._last_validation
-        if val is not None and val.has_warnings:
+        gcs_tol_warn = (
+            line_layer.crs().isValid()
+            and line_layer.crs().isGeographic()
+            and self.tolerance_spin.value() > 0
+        )
+        if (val is not None and val.has_warnings) or gcs_tol_warn:
             warn_lines = []
-            if val.has_unmatched_points:
+            if gcs_tol_warn:
+                warn_lines.append(
+                    f'Line layer is in a Geographic CRS ({line_layer.crs().authid() or "GCS"}, degrees), '
+                    f'so Tolerance = {self.tolerance_spin.value()} is measured in degrees, not meters.'
+                )
+            if val is not None and val.has_unmatched_points:
                 warn_lines.append(
                     f'{len(val.unmatched_point_ids)} of {val.total_points} point(s) do not touch '
                     f'any line endpoint ({len(val.segment_only_point_ids)} on line segments/middle, '
@@ -630,14 +708,14 @@ class PathSortingDockWidget(QDockWidget):
                 warn_lines.append(
                     'Only endpoint touches are considered; unmatched points will be ignored.'
                 )
-            if val.ambiguous_line_ids:
+            if val is not None and val.ambiguous_line_ids:
                 warn_lines.append(
                     f'{len(val.ambiguous_line_ids)} line(s) touch points at both endpoints and will be skipped.'
                 )
             warn_lines.append('\nDo you want to continue?')
             box = QMessageBox(self)
             box.setIcon(getattr(QMessageBox, 'Icon', QMessageBox).Warning)
-            box.setWindowTitle('Path Sorting - Endpoint Warning')
+            box.setWindowTitle('Path Sorting - Pre-Run Warning')
             box.setText('\n'.join(warn_lines))
             box.setStandardButtons(msgbox_buttons_yes_no())
             if exec_widget(box) != msgbox_yes():

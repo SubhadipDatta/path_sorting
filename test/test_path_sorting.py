@@ -294,11 +294,39 @@ class PathSortingPluginTest(unittest.TestCase):
         dock.line_layer_combo.setLayer(lines)
 
         dock.arrows_cb.setChecked(True)
-        self.assertEqual(lines.renderer().symbol().symbolLayerCount(), 2)
+        self.assertEqual(lines.renderer().symbol().symbolLayerCount(), 3)
+        arrow_sub = lines.renderer().symbol().symbolLayer(1).subSymbol().symbolLayer(0)
+        self.assertEqual(arrow_sub.color().name(), '#d9480f')
 
         dock.arrows_cb.setChecked(False)
         self.assertEqual(lines.renderer().type(), orig_renderer_type)
         self.assertEqual(lines.renderer().symbol().symbolLayerCount(), 1)
+        plugin.unload()
+
+    def test_gcs_warning_and_autosave_enabled_on_local_layer(self):
+        gcs_lines = QgsVectorLayer('LineString?crs=EPSG:4326', 'gcs_lines', 'memory')
+        pts = self._make_point_layer([(0, 0)])
+        local_gpkg_lines = QgsVectorLayer(
+            r'C:\Users\subha\Documents\GitHub\path_sorting\sample_test_data\path_sorting_sample.gpkg|layername=network_lines',
+            'network_lines',
+            'ogr',
+        )
+        self.assertTrue(local_gpkg_lines.isValid())
+
+        QgsProject.instance().addMapLayers([gcs_lines, local_gpkg_lines, pts])
+        plugin = PKG.classFactory(IFACE)
+        dock = plugin._ensure_dock()
+
+        # GCS layer triggers degree/PCS warning
+        dock.line_layer_combo.setLayer(gcs_lines)
+        self.assertTrue(dock.crs_warning_label.isVisibleTo(dock) or not dock.crs_warning_label.isHidden())
+        self.assertIn('GCS', dock.tol_unit_label.text())
+
+        # Local GPKG layer hides GCS warning and enables Auto-save checkbox when Backup is ON
+        dock.line_layer_combo.setLayer(local_gpkg_lines)
+        self.assertTrue(dock.crs_warning_label.isHidden())
+        self.assertTrue(dock.backup_cb.isChecked())
+        self.assertTrue(dock.auto_save_cb.isEnabled())
         plugin.unload()
 
     def test_selected_points_only_and_help_and_backup_visibility(self):

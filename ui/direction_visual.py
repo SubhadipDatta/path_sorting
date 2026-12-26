@@ -82,25 +82,38 @@ class DirectionDiagramCanvas(QWidget):
 
 
 class OptionVisualDiagram(QWidget):
-    """Compact visual guide diagram explaining non-direction panel options."""
+    """Compact visual guide diagram explaining panel options."""
 
     def __init__(self, kind, parent=None):
         super().__init__(parent)
         self.kind = kind
-        self.setMinimumSize(118, 28)
-        self.setMaximumSize(132, 30)
+        if kind == 'propagate':
+            self.setMinimumSize(134, 40)
+            self.setMaximumSize(148, 44)
+        else:
+            self.setMinimumSize(118, 28)
+            self.setMaximumSize(132, 30)
 
     def sizeHint(self):
+        if self.kind == 'propagate':
+            return QSize(140, 42)
         return QSize(124, 28)
 
-    def _draw_arrow(self, painter, tip_x, y, color, size=4.0):
+    def _draw_arrow(self, painter, tip_x, y, color, size=4.0, reverse=False):
         painter.setBrush(QBrush(color))
         painter.setPen(QPen(pen_style('NoPen')))
-        poly = QPolygonF([
-            QPointF(tip_x + size, y),
-            QPointF(tip_x - size, y - size * 0.85),
-            QPointF(tip_x - size, y + size * 0.85),
-        ])
+        if reverse:
+            poly = QPolygonF([
+                QPointF(tip_x - size, y),
+                QPointF(tip_x + size, y - size * 0.85),
+                QPointF(tip_x + size, y + size * 0.85),
+            ])
+        else:
+            poly = QPolygonF([
+                QPointF(tip_x + size, y),
+                QPointF(tip_x - size, y - size * 0.85),
+                QPointF(tip_x - size, y + size * 0.85),
+            ])
         painter.drawPolygon(poly)
 
     def paintEvent(self, event):
@@ -120,9 +133,9 @@ class OptionVisualDiagram(QWidget):
         font = QFont(self.font())
         font.setPointSize(max(6, font.pointSize() - 2))
         painter.setFont(font)
+        align_flags = getattr(Qt, 'AlignmentFlag', Qt)
 
         if self.kind == 'selected_only':
-            # Two lines + points: one selected (yellow glow), one unselected (muted)
             painter.setPen(QPen(muted, 1.8))
             painter.drawLine(QPointF(rect.left() + 4, mid_y - 6), QPointF(rect.center().x() - 4, mid_y - 6))
             painter.setPen(QPen(yellow, 3.2))
@@ -135,10 +148,9 @@ class OptionVisualDiagram(QWidget):
             painter.drawEllipse(QPointF(rect.center().x() + 14, mid_y + 6), 4.5, 4.5)
             painter.setPen(QPen(text_color))
             painter.drawText(QRectF(rect.center().x() + 22, rect.top(), 40, rect.height()),
-                             getattr(Qt, 'AlignmentFlag', Qt).AlignVCenter, 'active')
+                             align_flags.AlignVCenter, 'active')
 
         elif self.kind == 'tolerance':
-            # Dashed circle around endpoint with nearby point snapping inside
             ep = QPointF(rect.center().x() + 6, mid_y)
             painter.setPen(QPen(teal, 2.2))
             painter.drawLine(QPointF(rect.left() + 6, mid_y), ep)
@@ -153,28 +165,45 @@ class OptionVisualDiagram(QWidget):
             painter.drawEllipse(QPointF(ep.x() + 7, mid_y - 3), 3.8, 3.8)
             painter.setPen(QPen(text_color))
             painter.drawText(QRectF(ep.x() + 13, rect.top(), 34, rect.height()),
-                             getattr(Qt, 'AlignmentFlag', Qt).AlignVCenter, 'd≤tol')
+                             align_flags.AlignVCenter, 'd≤tol')
 
         elif self.kind == 'propagate':
-            # Chain: point -> line1 -> line2 -> line3
-            x0 = rect.left() + 8
-            x1 = rect.left() + 40
-            x2 = rect.left() + 74
-            x3 = rect.right() - 8
-            painter.setPen(QPen(teal, 2.0))
-            painter.drawLine(QPointF(x0, mid_y), QPointF(x3, mid_y))
-            self._draw_arrow(painter, (x0 + x1) * 0.5, mid_y, teal, 3.4)
-            self._draw_arrow(painter, (x1 + x2) * 0.5, mid_y, teal, 3.4)
-            self._draw_arrow(painter, (x2 + x3) * 0.5, mid_y, teal, 3.4)
+            # Two-row comparison: OFF vs ON
+            y_off = rect.top() + 9
+            y_on = rect.bottom() - 9
+            lbl_w = 24
+            x0 = rect.left() + lbl_w + 6
+            x1 = (x0 + rect.right() - 4) * 0.5
+            x2 = rect.right() - 4
+
+            painter.setPen(QPen(text_color))
+            painter.drawText(QRectF(rect.left(), y_off - 7, lbl_w, 14), align_flags.AlignVCenter, 'OFF:')
+            painter.drawText(QRectF(rect.left(), y_on - 7, lbl_w, 14), align_flags.AlignVCenter, 'ON:')
+
+            # OFF row: line1 aligned ->, line2 opposite <-
+            painter.setPen(QPen(teal, 1.8))
+            painter.drawLine(QPointF(x0, y_off), QPointF(x1 - 2, y_off))
+            self._draw_arrow(painter, (x0 + x1) * 0.5, y_off, teal, 3.2, reverse=False)
+            painter.setPen(QPen(orange, 1.8))
+            painter.drawLine(QPointF(x1 + 2, y_off), QPointF(x2, y_off))
+            self._draw_arrow(painter, (x1 + x2) * 0.5, y_off, orange, 3.2, reverse=True)
             painter.setBrush(QBrush(orange))
             painter.setPen(QPen(QColor('#ffffff'), 1.0))
-            painter.drawEllipse(QPointF(x0, mid_y), 4.5, 4.5)
+            painter.drawEllipse(QPointF(x0, y_off), 3.8, 3.8)
+
+            # ON row: both aligned -> ->
+            painter.setPen(QPen(teal, 1.8))
+            painter.drawLine(QPointF(x0, y_on), QPointF(x1 - 2, y_on))
+            painter.drawLine(QPointF(x1 + 2, y_on), QPointF(x2, y_on))
+            self._draw_arrow(painter, (x0 + x1) * 0.5, y_on, teal, 3.2, reverse=False)
+            self._draw_arrow(painter, (x1 + x2) * 0.5, y_on, teal, 3.2, reverse=False)
+            painter.setBrush(QBrush(orange))
+            painter.setPen(QPen(QColor('#ffffff'), 1.0))
+            painter.drawEllipse(QPointF(x0, y_on), 3.8, 3.8)
             painter.setBrush(QBrush(teal))
-            painter.drawEllipse(QPointF(x1, mid_y), 2.5, 2.5)
-            painter.drawEllipse(QPointF(x2, mid_y), 2.5, 2.5)
+            painter.drawEllipse(QPointF(x1, y_on), 2.3, 2.3)
 
         elif self.kind == 'arrows':
-            # Line with bright red arrowheads
             x0 = rect.left() + 6
             x1 = rect.right() - 6
             painter.setPen(QPen(teal, 2.2))
@@ -183,7 +212,6 @@ class OptionVisualDiagram(QWidget):
                 self._draw_arrow(painter, x0 + (x1 - x0) * frac, mid_y, orange, 4.2)
 
         elif self.kind == 'backup':
-            # Safe GPKG copy badge
             painter.setPen(QPen(green, 1.4))
             painter.setBrush(QBrush(QColor(43, 138, 62, 28)))
             box1 = QRectF(rect.left() + 4, mid_y - 8, 36, 16)
@@ -191,9 +219,8 @@ class OptionVisualDiagram(QWidget):
             painter.drawRoundedRect(box1, 3, 3)
             painter.drawRoundedRect(box2, 3, 3)
             painter.setPen(QPen(text_color))
-            align = getattr(Qt, 'AlignmentFlag', Qt).AlignCenter
-            painter.drawText(box1, align, 'layer')
-            painter.drawText(box2, align, '.gpkg')
+            painter.drawText(box1, align_flags.AlignCenter, 'layer')
+            painter.drawText(box2, align_flags.AlignCenter, '.gpkg')
             painter.setPen(QPen(green, 1.8))
             painter.drawLine(QPointF(box1.right() + 3, mid_y), QPointF(box2.left() - 6, mid_y))
             self._draw_arrow(painter, box2.left() - 6, mid_y, green, 3.2)
