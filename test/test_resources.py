@@ -16,6 +16,10 @@ import unittest
 
 from qgis.PyQt.QtGui import QIcon
 
+import resources  # noqa: F401
+from .utilities import get_qgis_app
+
+QGIS_APP = get_qgis_app()
 
 
 class PathSortingDialogTest(unittest.TestCase):
@@ -30,10 +34,11 @@ class PathSortingDialogTest(unittest.TestCase):
         pass
 
     def test_icon_png(self):
-        """Test we can click OK."""
-        path = ':/plugins/PathSorting/icon.png'
+        """Test we can load icon resource."""
+        path = ':/plugins/path_sorting/icon.png'
         icon = QIcon(path)
         self.assertFalse(icon.isNull())
+        self.assertGreater(len(icon.availableSizes()), 0)
 
 if __name__ == "__main__":
     suite = unittest.makeSuite(PathSortingDialogTest)

@@ -5,6 +5,7 @@
 [general]
 name=Path Sorting
 qgisMinimumVersion=3.0
+qgisMaximumVersion=4.99
 description=Reverses connected line features to ensure their end points are aligned with the corresponding point layer features.
 version=0.4
 author=Subhadip Datta, Rakesh Kr. Giri
@@ -23,7 +24,7 @@ hasProcessingProvider=no
 # changelog=
 
 # Tags are comma separated with spaces allowed
-tags=python
+tags=vector, line, point, direction, reverse, swap, network
 
 homepage=https://github.com/SubhadipDatta/path_sorting/wiki
 category=Vector

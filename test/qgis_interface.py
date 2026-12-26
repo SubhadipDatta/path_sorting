@@ -50,14 +50,13 @@ class QgisInterface(QObject):
         # noinspection PyArgumentList
         QgsProject.instance().layersAdded.connect(self.addLayers)
         # noinspection PyArgumentList
-        QgsProject.instance().layerAdded.connect(self.addLayer)
+        QgsProject.instance().layerWasAdded.connect(self.addLayer)
         # noinspection PyArgumentList
         QgsProject.instance().layersRemoved.connect(self.removeAllLayers)
 
         # For processing module
         self.destCrs = None
 
-    @pyqtSlot('QStringList')
     def addLayers(self, layers):
         """Handle layers being added to the registry so they show up in canvas.
 
@@ -70,7 +69,6 @@ class QgisInterface(QObject):
         final_layers = list(current_layers) + list(layers)
         self.canvas.setLayers(final_layers)
 
-    @pyqtSlot('QgsMapLayer')
     def addLayer(self, layer):
         """Handle a layer being added to the registry so it shows up in canvas.
 
@@ -175,6 +173,27 @@ class QgisInterface(QObject):
         In case of QGIS it returns an instance of QgisApp.
         """
         pass
+
+    def addPluginToVectorMenu(self, name, action):
+        """Add an action to the Vector plugins menu."""
+        pass
+
+    def removePluginVectorMenu(self, name, action):
+        """Remove an action from the Vector plugins menu."""
+        pass
+
+    def messageBar(self):
+        """Return a minimal message bar stub for testing."""
+        class _MessageBar:
+            def __init__(self):
+                self.messages = []
+
+            def pushMessage(self, title, text, level=None, duration=0):
+                self.messages.append((title, text, level, duration))
+
+        if not hasattr(self, '_message_bar'):
+            self._message_bar = _MessageBar()
+        return self._message_bar
 
     def addDockWidget(self, area, dock_widget):
         """Add a dock widget to the main window.

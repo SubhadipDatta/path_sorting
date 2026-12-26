@@ -36,9 +36,11 @@ def get_qgis_app():
     if QGIS_APP is None:
         gui_flag = True  # All test will run qgis in gui mode
         #noinspection PyPep8Naming
-        QGIS_APP = QgsApplication(sys.argv, gui_flag)
-        prefix_path = os.environ.get('QGIS_PREFIX_PATH', '/usr')
-        QgsApplication.setPrefixPath(prefix_path, True)
+        argv = [arg.encode('utf-8') if isinstance(arg, str) else arg for arg in sys.argv]
+        QGIS_APP = QgsApplication(argv, gui_flag)
+        prefix_path = os.environ.get('QGIS_PREFIX_PATH')
+        if prefix_path:
+            QgsApplication.setPrefixPath(prefix_path, True)
         QGIS_APP.initQgis()
         s = QGIS_APP.showSettings()
         LOGGER.debug(s)

@@ -22,22 +22,16 @@
  ***************************************************************************/
 """
 import os.path
-import sys
-from builtins import object
 
 from qgis.PyQt.QtCore import QSettings, QTranslator, QCoreApplication
 from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QAction
-import qgis.utils
 
 # Explicit QGIS Imports (Fixes F403 and F405)
 from qgis.gui import QgisInterface
 from qgis.core import QgsProject, Qgis, QgsWkbTypes, QgsGeometry, QgsMultiLineString
 
-
-# Safely append path and handle resources cleanly
-sys.path.append(os.path.dirname(__file__))
-import resources
+from . import resources  # noqa: F401
 
 class PathSorting:
     """QGIS Plugin Implementation."""
@@ -55,7 +49,7 @@ class PathSorting:
         # initialize plugin directory
         self.plugin_dir = os.path.dirname(__file__)
         # initialize locale
-        locale = QSettings().value('locale/userLocale')[0:2]
+        locale = (QSettings().value('locale/userLocale') or 'en')[0:2]
         locale_path = os.path.join(
             self.plugin_dir,
             'i18n',
@@ -186,21 +180,34 @@ class PathSorting:
 
 
     def run(self):
-        cval=[]
+        cval = []
+        critical_level = getattr(Qgis, 'MessageLevel', Qgis).Critical
+        info_level = getattr(Qgis, 'MessageLevel', Qgis).Info
+        line_geometry = (
+            Qgis.GeometryType.Line
+            if hasattr(Qgis, 'GeometryType')
+            else QgsWkbTypes.LineGeometry
+        )
+
         ll = QgsProject.instance().layerTreeRoot().findLayers()
         if len(ll) != 2:
-            qgis.utils.iface.messageBar().pushMessage(u"Path Sorting ", u"Please add only 2 layer (line and point)", level=Qgis.Critical)
+            self.iface.messageBar().pushMessage(
+                u"Path Sorting ",
+                u"Please add only 2 layer (line and point)",
+                level=critical_level,
+            )
             return
-        for l in ll:
-            l1=l.layer()
-            if l1.geometryType()== QgsWkbTypes.GeometryType.LineGeometry:
-                lShp= l1
+        for layer_item in ll:
+            l1 = layer_item.layer()
+            if l1.geometryType() == line_geometry:
+                lShp = l1
             else:
-                pshp=l1
+                pshp = l1
+
         lShp.startEditing()
         for f in lShp.getFeatures():
-            geom=f.geometry()
-            fv=QgsGeometry(geom.get()[0][0])
+            geom = f.geometry()
+            fv = QgsGeometry(geom.get()[0][0])
             for k in pshp.getFeatures():
                 if k.geometry().intersects(fv):
                     g2 = geom
@@ -210,13 +217,17 @@ class PathSorting:
                         for line in g2.asGeometryCollection():
                             mlsg.addGeometry(line.constGet().reversed())
                         ng2 = QgsGeometry(mlsg)
-                        lShp.changeGeometry(f.id(),ng2)
+                        lShp.changeGeometry(f.id(), ng2)
                     else:
                         ng2 = QgsGeometry(g2.constGet().reversed())
-                        lShp.changeGeometry(f.id(),ng2)
+                        lShp.changeGeometry(f.id(), ng2)
         lShp.commitChanges()
-        if len(cval)>0:
-            qgis.utils.iface.mapCanvas().refresh()
-            qgis.utils.iface.messageBar().pushMessage(u"Path Sorting ", u"Dirction changed", level=Qgis.MessageLevel.Info)
+        if len(cval) > 0:
+            self.iface.mapCanvas().refresh()
+            self.iface.messageBar().pushMessage(
+                u"Path Sorting ", u"Dirction changed", level=info_level
+            )
         else:
-            qgis.utils.iface.messageBar().pushMessage(u"Path Sorting ", u"Nothing to change", level=Qgis.MessageLevel.Info)
+            self.iface.messageBar().pushMessage(
+                u"Path Sorting ", u"Nothing to change", level=info_level
+            )
