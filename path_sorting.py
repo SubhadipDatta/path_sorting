@@ -28,7 +28,6 @@ from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QAction
 from qgis.core import QgsApplication
 
-from . import resources  # noqa: F401
 from .core.qt_compat import dock_area_left
 from .processing_provider.provider import PathSortingProvider
 from .ui.path_sorting_dock import PathSortingDockWidget

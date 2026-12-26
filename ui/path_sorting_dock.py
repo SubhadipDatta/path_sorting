@@ -19,11 +19,13 @@ from qgis.PyQt.QtWidgets import (
     QWidget,
 )
 from qgis.core import (
+    Qgis,
     QgsLineSymbol,
     QgsMarkerLineSymbolLayer,
     QgsProject,
     QgsSimpleMarkerSymbolLayer,
     QgsSingleSymbolRenderer,
+    QgsTemplatedLineSymbolLayerBase,
     QgsUnitTypes,
 )
 from qgis.gui import QgsMapLayerComboBox
@@ -614,11 +616,16 @@ class PathSortingDockWidget(QDockWidget):
             symbol = QgsLineSymbol.createSimple({'color': '#0b7285', 'width': '0.7'})
 
             # Interval arrowheads along long lines
-            interval_marker = QgsMarkerLineSymbolLayer.create({
-                'placement': 'interval',
-                'interval': '14',
-                'rotate': '1',
-            })
+            interval_marker = QgsMarkerLineSymbolLayer()
+            interval_marker.setRotateSymbols(True)
+            interval_marker.setInterval(14.0)
+            placement_enum = getattr(
+                Qgis, 'MarkerLinePlacement', getattr(QgsTemplatedLineSymbolLayerBase, 'Placement', None)
+            )
+            if hasattr(interval_marker, 'setPlacements') and placement_enum is not None:
+                interval_marker.setPlacements(placement_enum.Interval)
+            elif hasattr(interval_marker, 'setPlacement') and placement_enum is not None:
+                interval_marker.setPlacement(placement_enum.Interval)
             arrow_interval = QgsSimpleMarkerSymbolLayer.create({
                 'name': 'filled_arrowhead',
                 'size': '4.2',
@@ -630,10 +637,12 @@ class PathSortingDockWidget(QDockWidget):
             symbol.appendSymbolLayer(interval_marker)
 
             # Central arrowhead ensures short segments also show a clear arrow
-            center_marker = QgsMarkerLineSymbolLayer.create({
-                'placement': 'centralpoint',
-                'rotate': '1',
-            })
+            center_marker = QgsMarkerLineSymbolLayer()
+            center_marker.setRotateSymbols(True)
+            if hasattr(center_marker, 'setPlacements') and placement_enum is not None:
+                center_marker.setPlacements(placement_enum.CentralPoint)
+            elif hasattr(center_marker, 'setPlacement') and placement_enum is not None:
+                center_marker.setPlacement(placement_enum.CentralPoint)
             arrow_center = QgsSimpleMarkerSymbolLayer.create({
                 'name': 'filled_arrowhead',
                 'size': '4.4',

@@ -456,12 +456,21 @@ def create_gpkg_backup(line_layer, custom_dir=None, custom_path=None):
     options.fileEncoding = 'UTF-8'
     options.layerName = safe_name
 
-    err_tuple = QgsVectorFileWriter.writeAsVectorFormatV3(
-        line_layer,
-        backup_path,
-        QgsProject.instance().transformContext(),
-        options,
-    )
+    transform_ctx = QgsProject.instance().transformContext()
+    if hasattr(QgsVectorFileWriter, 'writeAsVectorFormatV3'):
+        err_tuple = QgsVectorFileWriter.writeAsVectorFormatV3(
+            line_layer, backup_path, transform_ctx, options
+        )
+    elif hasattr(QgsVectorFileWriter, 'writeAsVectorFormatV2'):
+        err_tuple = QgsVectorFileWriter.writeAsVectorFormatV2(
+            line_layer, backup_path, transform_ctx, options
+        )
+    else:
+        err_code = QgsVectorFileWriter.writeAsVectorFormat(
+            line_layer, backup_path, 'UTF-8', line_layer.crs(), 'GPKG'
+        )
+        err_tuple = (err_code, '')
+
     err_code = err_tuple[0]
     err_msg = err_tuple[1] if len(err_tuple) > 1 else ''
     no_error = getattr(QgsVectorFileWriter, 'WriterError', QgsVectorFileWriter).NoError
