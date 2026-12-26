@@ -64,6 +64,7 @@ class PathSorting:
         self.dock = None
         self.toggle_action = None
         self.provider = None
+        self._added_to_direct_vector_menu = False
 
     # noinspection PyMethodMayBeStatic
     def tr(self, message):
@@ -101,7 +102,16 @@ class PathSorting:
             self.iface.addToolBarIcon(action)
 
         if add_to_menu:
-            self.iface.addPluginToVectorMenu(self.menu, action)
+            vector_menu = (
+                self.iface.vectorMenu()
+                if hasattr(self.iface, 'vectorMenu')
+                else None
+            )
+            if vector_menu is not None:
+                vector_menu.addAction(action)
+                self._added_to_direct_vector_menu = True
+            else:
+                self.iface.addPluginToVectorMenu(self.menu, action)
 
         self.actions.append(action)
         return action
@@ -172,7 +182,13 @@ class PathSorting:
             self.provider = None
 
         for action in self.actions:
-            self.iface.removePluginVectorMenu(self.tr(u'&Path Sorting'), action)
+            if self._added_to_direct_vector_menu and hasattr(self.iface, 'vectorMenu'):
+                vector_menu = self.iface.vectorMenu()
+                if vector_menu is not None:
+                    vector_menu.removeAction(action)
+            else:
+                self.iface.removePluginVectorMenu(self.tr(u'&Path Sorting'), action)
             self.iface.removeToolBarIcon(action)
         self.actions.clear()
         self.toggle_action = None
+        self._added_to_direct_vector_menu = False

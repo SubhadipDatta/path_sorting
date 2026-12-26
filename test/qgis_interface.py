@@ -182,6 +182,10 @@ class QgisInterface(QObject):
         """Remove an action from the Vector plugins menu."""
         pass
 
+    def vectorMenu(self):
+        """Return None in headless stub so fallback menu path is exercised."""
+        return None
+
     def messageBar(self):
         """Return a minimal message bar stub for testing."""
         class _MessageBar:

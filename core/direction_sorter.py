@@ -215,12 +215,17 @@ def _build_endpoint_index(line_layer, selected_only=False):
     }
 
 
-def _collect_point_records(point_layer, line_layer):
+def _collect_point_records(point_layer, line_layer, selected_only=False):
     """Return list of (point_fid, QgsPointXY, QgsGeometry) in line_layer CRS, plus empty count."""
     transform = _build_point_transform(point_layer, line_layer)
     records = []
     empty_count = 0
-    for feat in point_layer.getFeatures():
+    feats = (
+        point_layer.getSelectedFeatures()
+        if selected_only
+        else point_layer.getFeatures()
+    )
+    for feat in feats:
         pt_xy = _extract_point_xy(feat.geometry(), transform=transform)
         if pt_xy is None:
             empty_count += 1
@@ -243,6 +248,7 @@ def validate_points_against_line_endpoints(
     point_layer,
     tolerance=0.0,
     selected_only=False,
+    selected_points_only=False,
 ):
     """Validate that points touch line endpoints rather than intermediate segments or nothing."""
     result = EndpointValidationResult()
@@ -258,7 +264,9 @@ def validate_points_against_line_endpoints(
     index_data = _build_endpoint_index(line_layer, selected_only=selected_only)
     result.empty_line_count = index_data['empty_count']
 
-    point_records, empty_pts = _collect_point_records(point_layer, line_layer)
+    point_records, empty_pts = _collect_point_records(
+        point_layer, line_layer, selected_only=selected_points_only
+    )
     result.empty_point_count = empty_pts
     result.total_points = len(point_records)
 
@@ -357,8 +365,29 @@ def _is_dir_writable(directory):
         return False
 
 
-def inspect_backup_destination(line_layer, custom_dir=None):
+def default_backup_file_path(line_layer):
+    """Return suggested GeoPackage backup file path in the source layer's folder."""
+    if line_layer is None or not line_layer.isValid():
+        return ''
+    safe_name = _sanitize_filename(line_layer.name())
+    status = inspect_backup_destination(line_layer)
+    if status.writable and status.target_dir:
+        return os.path.join(status.target_dir, f'{safe_name}_backup.gpkg')
+    return f'{safe_name}_backup.gpkg'
+
+
+def inspect_backup_destination(line_layer, custom_dir=None, custom_path=None):
     """Check whether a GeoPackage backup can be written for line_layer."""
+    if custom_path:
+        parent_dir = os.path.dirname(os.path.abspath(custom_path))
+        if _is_dir_writable(parent_dir):
+            return BackupDestinationStatus(writable=True, target_dir=parent_dir)
+        return BackupDestinationStatus(
+            writable=False,
+            target_dir=parent_dir,
+            reason=f'Selected backup folder is not writable: {parent_dir}',
+        )
+
     if custom_dir:
         custom_dir = os.path.abspath(custom_dir)
         if _is_dir_writable(custom_dir):
@@ -396,24 +425,31 @@ def _sanitize_filename(name):
     return cleaned or 'layer'
 
 
-def create_gpkg_backup(line_layer, custom_dir=None):
-    """Write a timestamped GeoPackage backup of line_layer.
+def create_gpkg_backup(line_layer, custom_dir=None, custom_path=None):
+    """Write a GeoPackage backup of line_layer.
 
     Returns (success: bool, backup_path: str, error_message: str).
     """
-    status = inspect_backup_destination(line_layer, custom_dir=custom_dir)
+    status = inspect_backup_destination(
+        line_layer, custom_dir=custom_dir, custom_path=custom_path
+    )
     if not status.writable:
         return False, '', status.reason
 
     safe_name = _sanitize_filename(line_layer.name())
-    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    backup_path = os.path.join(status.target_dir, f'{safe_name}_backup_{timestamp}.gpkg')
-    counter = 1
-    while os.path.exists(backup_path):
-        backup_path = os.path.join(
-            status.target_dir, f'{safe_name}_backup_{timestamp}_{counter}.gpkg'
-        )
-        counter += 1
+    if custom_path:
+        backup_path = os.path.abspath(custom_path)
+        if not backup_path.lower().endswith('.gpkg'):
+            backup_path += '.gpkg'
+    else:
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        backup_path = os.path.join(status.target_dir, f'{safe_name}_backup_{timestamp}.gpkg')
+        counter = 1
+        while os.path.exists(backup_path):
+            backup_path = os.path.join(
+                status.target_dir, f'{safe_name}_backup_{timestamp}_{counter}.gpkg'
+            )
+            counter += 1
 
     options = QgsVectorFileWriter.SaveVectorOptions()
     options.driverName = 'GPKG'
@@ -601,9 +637,11 @@ def sort_line_directions(
     mode=DirectionMode.TOWARDS_POINT,
     tolerance=0.0,
     selected_only=False,
+    selected_points_only=False,
     propagate=False,
     create_backup=True,
     custom_backup_dir=None,
+    custom_backup_path=None,
     auto_save=False,
 ):
     """Reverse line features in-place so endpoints align with reference points.
@@ -630,7 +668,9 @@ def sort_line_directions(
 
     if create_backup:
         ok, backup_path, backup_err = create_gpkg_backup(
-            line_layer, custom_dir=custom_backup_dir
+            line_layer,
+            custom_dir=custom_backup_dir,
+            custom_path=custom_backup_path,
         )
         if not ok:
             result.error = backup_err
@@ -649,7 +689,9 @@ def sort_line_directions(
     if result.checked_lines == 0:
         return result
 
-    point_records, _ = _collect_point_records(point_layer, line_layer)
+    point_records, _ = _collect_point_records(
+        point_layer, line_layer, selected_only=selected_points_only
+    )
     pt_spatial_idx = QgsSpatialIndex()
     pt_xy_by_fid = {}
     for pt_fid, pt_xy, pt_geom in point_records:

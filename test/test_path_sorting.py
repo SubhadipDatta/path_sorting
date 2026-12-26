@@ -38,12 +38,14 @@ def _load_plugin_pkg():
 PKG = _load_plugin_pkg()
 from path_sorting.core.direction_sorter import (  # noqa: E402
     DirectionMode,
+    default_backup_file_path,
     inspect_backup_destination,
     restore_from_gpkg_backup,
     sort_line_directions,
     validate_points_against_line_endpoints,
 )
 from path_sorting.processing_provider.sort_algorithm import PathSortingAlgorithm  # noqa: E402
+from path_sorting.ui.direction_visual import OptionVisualDiagram  # noqa: E402
 
 
 class PathSortingPluginTest(unittest.TestCase):
@@ -297,6 +299,49 @@ class PathSortingPluginTest(unittest.TestCase):
         dock.arrows_cb.setChecked(False)
         self.assertEqual(lines.renderer().type(), orig_renderer_type)
         self.assertEqual(lines.renderer().symbol().symbolLayerCount(), 1)
+        plugin.unload()
+
+    def test_selected_points_only_and_help_and_backup_visibility(self):
+        lines = self._make_line_layer([
+            [(0, 0), (10, 0)],
+            [(20, 0), (30, 0)],
+        ])
+        pts = self._make_point_layer([(0, 0), (20, 0)])
+        pt_fids = [f.id() for f in pts.getFeatures()]
+        pts.selectByIds([pt_fids[0]])  # Select only point at (0,0)
+
+        res = sort_line_directions(
+            lines,
+            pts,
+            mode=DirectionMode.TOWARDS_POINT,
+            selected_points_only=True,
+            create_backup=False,
+        )
+        self.assertEqual(res.reversed_lines, 1)
+        geoms = [[(p.x(), p.y()) for p in f.geometry().asPolyline()] for f in lines.getFeatures()]
+        self.assertEqual(geoms[0], [(10.0, 0.0), (0.0, 0.0)])
+        self.assertEqual(geoms[1], [(20.0, 0.0), (30.0, 0.0)])
+
+        # UI controls: Help toggle + backup off hides backup location widget + visuals render
+        plugin = PKG.classFactory(IFACE)
+        QgsProject.instance().addMapLayers([lines, pts])
+        dock = plugin._ensure_dock()
+        dock.show()
+        self.assertFalse(dock.help_frame.isVisible())
+        dock.help_btn.setChecked(True)
+        self.assertTrue(dock.help_frame.isVisible())
+        dock.help_btn.setChecked(False)
+        self.assertFalse(dock.help_frame.isVisible())
+
+        dock.backup_cb.setChecked(False)
+        self.assertFalse(dock.backup_location_widget.isVisible())
+        self.assertFalse(dock.auto_save_cb.isEnabled())
+
+        self.assertEqual(default_backup_file_path(lines), 'lines_backup.gpkg')
+        for kind in ('selected_only', 'tolerance', 'propagate', 'arrows', 'backup'):
+            widget = OptionVisualDiagram(kind)
+            widget.resize(124, 28)
+            widget.grab()
         plugin.unload()
 
     def test_processing_algorithm(self):

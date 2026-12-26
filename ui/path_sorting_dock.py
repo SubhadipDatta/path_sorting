@@ -3,7 +3,6 @@
 
 import os
 
-from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
     QCheckBox,
     QDockWidget,
@@ -31,6 +30,7 @@ from qgis.gui import QgsMapLayerComboBox
 
 from ..core.direction_sorter import (
     DirectionMode,
+    default_backup_file_path,
     inspect_backup_destination,
     restore_from_gpkg_backup,
     sort_line_directions,
@@ -45,7 +45,25 @@ from ..core.qt_compat import (
     msgbox_buttons_yes_no,
     msgbox_yes,
 )
-from .direction_visual import DirectionOptionCard
+from .direction_visual import DirectionOptionCard, OptionVisualDiagram
+
+
+HELP_HTML = """
+<b>How to Use Path Sorting</b>
+<ol style="margin-left: -16px;">
+  <li><b>Choose Line &amp; Point Layers:</b> Pick the line layer to orient and the reference point layer. Use <i>Selected lines/points only</i> to restrict processing to selected features.</li>
+  <li><b>Check Endpoint Warnings:</b> Only points touching line <i>start or end vertices</i> are used. Points on line middles/segments or unconnected points trigger a warning and are ignored.</li>
+  <li><b>Pick Line Direction:</b> Choose <i>Towards Point</i> (end vertex touches point) or <i>From Point</i> (start vertex touches point).</li>
+  <li><b>Matching &amp; Preview:</b>
+    <ul style="margin-left: -16px;">
+      <li><i>Endpoint tolerance:</i> Maximum distance to treat a point as touching an endpoint (0 = exact vertex touch).</li>
+      <li><i>Propagate along connected lines:</i> Continues orienting chained downstream/upstream lines connected end-to-end.</li>
+      <li><i>Show direction arrows:</i> Temporarily draws arrowheads on the line layer (uncheck to restore original style).</li>
+    </ul>
+  </li>
+  <li><b>Backup &amp; Edit Safety:</b> When enabled, a GeoPackage (<code>.gpkg</code>) backup is written before edits (defaulting to the line file's folder). Leave <i>Auto-save</i> unchecked to inspect and Undo/Redo in Edit Mode before saving.</li>
+</ol>
+"""
 
 
 class PathSortingDockWidget(QDockWidget):
@@ -57,7 +75,7 @@ class PathSortingDockWidget(QDockWidget):
         self.setObjectName('PathSortingDockWidget')
         self.setAllowedAreas(dock_areas_all())
 
-        self._custom_backup_dir = None
+        self._custom_backup_path = None
         self._last_backup_path = ''
         self._last_backup_layer_id = ''
         self._last_validation = None
@@ -78,7 +96,30 @@ class PathSortingDockWidget(QDockWidget):
         main_layout.setContentsMargins(8, 8, 8, 8)
         main_layout.setSpacing(8)
 
-        # 1. Layer selection
+        # Header row with Help toggle button
+        header_row = QHBoxLayout()
+        title_label = QLabel('<b>Path Sorting</b> — Line Direction Tool', container)
+        header_row.addWidget(title_label)
+        header_row.addStretch(1)
+        self.help_btn = QPushButton('? Help', container)
+        self.help_btn.setCheckable(True)
+        self.help_btn.setChecked(False)
+        self.help_btn.setToolTip('Show or hide option explanations and usage guide')
+        header_row.addWidget(self.help_btn)
+        main_layout.addLayout(header_row)
+
+        # Collapsible Help Guide frame
+        self.help_frame = QFrame(container)
+        self.help_frame.setFrameShape(getattr(QFrame, 'Shape', QFrame).StyledPanel)
+        self.help_frame.setVisible(False)
+        help_layout = QVBoxLayout(self.help_frame)
+        help_layout.setContentsMargins(8, 6, 8, 6)
+        help_label = QLabel(HELP_HTML, self.help_frame)
+        help_label.setWordWrap(True)
+        help_layout.addWidget(help_label)
+        main_layout.addWidget(self.help_frame)
+
+        # 1. Layer selection (for BOTH line and point features)
         layers_group = QGroupBox('Layers', container)
         layers_layout = QVBoxLayout(layers_group)
         layers_layout.setSpacing(6)
@@ -99,8 +140,16 @@ class PathSortingDockWidget(QDockWidget):
         point_row.addWidget(self.point_layer_combo, 1)
         layers_layout.addLayout(point_row)
 
+        sel_row = QHBoxLayout()
+        sel_col = QVBoxLayout()
+        sel_col.setSpacing(2)
         self.selected_only_cb = QCheckBox('Selected line features only', layers_group)
-        layers_layout.addWidget(self.selected_only_cb)
+        self.selected_points_only_cb = QCheckBox('Selected point features only', layers_group)
+        sel_col.addWidget(self.selected_only_cb)
+        sel_col.addWidget(self.selected_points_only_cb)
+        sel_row.addLayout(sel_col, 1)
+        sel_row.addWidget(OptionVisualDiagram('selected_only', layers_group))
+        layers_layout.addLayout(sel_row)
 
         main_layout.addWidget(layers_group)
 
@@ -149,13 +198,13 @@ class PathSortingDockWidget(QDockWidget):
         dir_layout.addWidget(self.from_card)
         main_layout.addWidget(dir_group)
 
-        # 4. Matching & preview options
-        opts_group = QGroupBox('Matching & Preview', container)
+        # 4. Matching & preview options (each with visual guidance)
+        opts_group = QGroupBox('Matching && Preview', container)
         opts_layout = QVBoxLayout(opts_group)
-        opts_layout.setSpacing(5)
+        opts_layout.setSpacing(6)
 
         tol_row = QHBoxLayout()
-        tol_row.addWidget(QLabel('Endpoint tolerance:', opts_group))
+        tol_row.addWidget(QLabel('Tolerance:', opts_group))
         self.tolerance_spin = QDoubleSpinBox(opts_group)
         self.tolerance_spin.setDecimals(6)
         self.tolerance_spin.setRange(0.0, 1000000.0)
@@ -167,43 +216,69 @@ class PathSortingDockWidget(QDockWidget):
         tol_row.addWidget(self.tolerance_spin, 1)
         self.tol_unit_label = QLabel('', opts_group)
         tol_row.addWidget(self.tol_unit_label)
+        tol_row.addWidget(OptionVisualDiagram('tolerance', opts_group))
         opts_layout.addLayout(tol_row)
 
+        prop_row = QHBoxLayout()
         self.propagate_cb = QCheckBox('Propagate along connected lines', opts_group)
         self.propagate_cb.setToolTip(
-            'Also orient downstream/upstream lines connected end-to-end from anchored lines.'
+            'Continue orienting chained downstream/upstream lines connected end-to-end.'
         )
-        opts_layout.addWidget(self.propagate_cb)
+        prop_row.addWidget(self.propagate_cb, 1)
+        prop_row.addWidget(OptionVisualDiagram('propagate', opts_group))
+        opts_layout.addLayout(prop_row)
 
-        self.arrows_cb = QCheckBox('Show direction arrows on line layer', opts_group)
+        arrow_row = QHBoxLayout()
+        self.arrows_cb = QCheckBox('Show direction arrows on layer', opts_group)
         self.arrows_cb.setToolTip(
             'Temporarily displays arrowheads on the line layer; uncheck to restore original style.'
         )
-        opts_layout.addWidget(self.arrows_cb)
+        arrow_row.addWidget(self.arrows_cb, 1)
+        arrow_row.addWidget(OptionVisualDiagram('arrows', opts_group))
+        opts_layout.addLayout(arrow_row)
 
         main_layout.addWidget(opts_group)
 
-        # 5. Backup & Save safety
-        backup_group = QGroupBox('Backup & Save Safety', container)
+        # 5. Backup & Save safety (double && avoids mnemonic underscore)
+        backup_group = QGroupBox('Backup && Save Safety', container)
         backup_layout = QVBoxLayout(backup_group)
         backup_layout.setSpacing(5)
 
+        backup_top = QHBoxLayout()
         self.backup_cb = QCheckBox('Create backup GeoPackage (.gpkg) before editing', backup_group)
         self.backup_cb.setChecked(True)
-        backup_layout.addWidget(self.backup_cb)
+        backup_top.addWidget(self.backup_cb, 1)
+        backup_top.addWidget(OptionVisualDiagram('backup', backup_group))
+        backup_layout.addLayout(backup_top)
 
-        self.backup_status_label = QLabel('', backup_group)
+        # Hidden whenever Backup is unchecked
+        self.backup_location_widget = QWidget(backup_group)
+        bl_layout = QVBoxLayout(self.backup_location_widget)
+        bl_layout.setContentsMargins(0, 0, 0, 0)
+        bl_layout.setSpacing(4)
+
+        self.backup_status_label = QLabel('', self.backup_location_widget)
         self.backup_status_label.setWordWrap(True)
-        backup_layout.addWidget(self.backup_status_label)
+        bl_layout.addWidget(self.backup_status_label)
 
         folder_row = QHBoxLayout()
-        self.browse_backup_btn = QPushButton('Choose Backup Folder...', backup_group)
-        self.clear_backup_dir_btn = QPushButton('Use Layer Folder', backup_group)
+        self.browse_backup_btn = QPushButton('Change Backup Location...', self.backup_location_widget)
+        self.clear_backup_dir_btn = QPushButton('Reset to Layer Folder', self.backup_location_widget)
         self.clear_backup_dir_btn.setVisible(False)
         folder_row.addWidget(self.browse_backup_btn)
         folder_row.addWidget(self.clear_backup_dir_btn)
         folder_row.addStretch(1)
-        backup_layout.addLayout(folder_row)
+        bl_layout.addLayout(folder_row)
+        backup_layout.addWidget(self.backup_location_widget)
+
+        self.backup_off_note = QLabel(
+            'Backup disabled. Layer will stay in Edit Mode (Auto-save disabled).',
+            backup_group,
+        )
+        self.backup_off_note.setWordWrap(True)
+        self.backup_off_note.setStyleSheet('color: #b45309;')
+        self.backup_off_note.setVisible(False)
+        backup_layout.addWidget(self.backup_off_note)
 
         self.auto_save_cb = QCheckBox('Auto-save edits after run', backup_group)
         self.auto_save_cb.setChecked(False)
@@ -242,9 +317,11 @@ class PathSortingDockWidget(QDockWidget):
         self.setWidget(scroll)
 
     def _connect_signals(self):
+        self.help_btn.toggled.connect(self._on_help_toggled)
         self.line_layer_combo.layerChanged.connect(self._on_line_layer_changed)
         self.point_layer_combo.layerChanged.connect(self._on_inputs_changed)
         self.selected_only_cb.toggled.connect(self._on_inputs_changed)
+        self.selected_points_only_cb.toggled.connect(self._on_inputs_changed)
         self.tolerance_spin.valueChanged.connect(self._on_inputs_changed)
         self.recheck_btn.clicked.connect(self._run_validation)
         self.select_unmatched_btn.clicked.connect(self._select_unmatched_points)
@@ -254,14 +331,18 @@ class PathSortingDockWidget(QDockWidget):
 
         self.arrows_cb.toggled.connect(self._on_arrows_toggled)
         self.backup_cb.toggled.connect(self._update_backup_and_autosave_state)
-        self.browse_backup_btn.clicked.connect(self._choose_backup_folder)
-        self.clear_backup_dir_btn.clicked.connect(self._clear_custom_backup_dir)
+        self.browse_backup_btn.clicked.connect(self._choose_backup_location)
+        self.clear_backup_dir_btn.clicked.connect(self._clear_custom_backup_location)
 
         self.run_btn.clicked.connect(self._on_run_clicked)
         self.undo_btn.clicked.connect(self._on_undo_clicked)
         self.redo_btn.clicked.connect(self._on_redo_clicked)
         self.save_btn.clicked.connect(self._on_save_clicked)
         self.restore_btn.clicked.connect(self._on_restore_clicked)
+
+    def _on_help_toggled(self, checked):
+        self.help_frame.setVisible(bool(checked))
+        self.help_btn.setText('Hide Help' if checked else '? Help')
 
     def _current_line_layer(self):
         return self.line_layer_combo.currentLayer()
@@ -283,7 +364,6 @@ class PathSortingDockWidget(QDockWidget):
                 self.towards_card.setChecked(False)
 
     def _on_line_layer_changed(self, layer):
-        # Disconnect previous edit-buffer signals
         if self._connected_edit_layer is not None:
             try:
                 self._connected_edit_layer.editingStarted.disconnect(self._update_edit_buttons)
@@ -303,7 +383,7 @@ class PathSortingDockWidget(QDockWidget):
             if layer.undoStack():
                 layer.undoStack().indexChanged.connect(self._update_edit_buttons)
 
-        self._custom_backup_dir = None
+        self._custom_backup_path = None
         self.clear_backup_dir_btn.setVisible(False)
         self._sync_arrow_checkbox_to_layer(layer)
         self._refresh_all_states()
@@ -327,46 +407,69 @@ class PathSortingDockWidget(QDockWidget):
 
     def _update_backup_and_autosave_state(self):
         line_layer = self._current_line_layer()
-        if not self.backup_cb.isChecked():
-            self.backup_status_label.setText(
-                'Backup disabled. Layer will stay in Edit Mode (Auto-save disabled).'
-            )
-            self.backup_status_label.setStyleSheet('color: #b45309;')
+        backup_enabled = self.backup_cb.isChecked()
+
+        # Hide backup folder selector completely when Backup is OFF
+        self.backup_location_widget.setVisible(backup_enabled)
+        self.backup_off_note.setVisible(not backup_enabled)
+
+        if not backup_enabled:
             self.auto_save_cb.setChecked(False)
             self.auto_save_cb.setEnabled(False)
             return
 
         if line_layer is None or not line_layer.isValid():
-            self.backup_status_label.setText('Select a Line layer to verify backup folder.')
+            self.backup_status_label.setText('Select a Line layer to set default backup path.')
             self.backup_status_label.setStyleSheet('')
+            self.browse_backup_btn.setEnabled(False)
             self.auto_save_cb.setChecked(False)
             self.auto_save_cb.setEnabled(False)
             return
 
-        status = inspect_backup_destination(line_layer, custom_dir=self._custom_backup_dir)
+        self.browse_backup_btn.setEnabled(True)
+        status = inspect_backup_destination(
+            line_layer, custom_path=self._custom_backup_path
+        )
         if status.writable:
-            self.backup_status_label.setText(f'Backup folder: {status.target_dir}')
+            if self._custom_backup_path:
+                display_path = self._custom_backup_path
+            else:
+                display_path = default_backup_file_path(line_layer)
+            self.backup_status_label.setText(f'Default backup: {display_path}')
             self.backup_status_label.setStyleSheet('color: #2b8a3e;')
             self.auto_save_cb.setEnabled(True)
         else:
             self.backup_status_label.setText(
                 f'Backup unavailable: {status.reason} '
-                'Choose a local backup folder or uncheck Backup (Auto-save disabled).'
+                'Click "Change Backup Location..." to pick a local folder, or uncheck Backup.'
             )
             self.backup_status_label.setStyleSheet('color: #c92a2a;')
-            # Enforce user rule: if backup is not possible, keep unsaved & disable autosave
             self.auto_save_cb.setChecked(False)
             self.auto_save_cb.setEnabled(False)
 
-    def _choose_backup_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, 'Select Local Backup Folder')
-        if folder:
-            self._custom_backup_dir = folder
+    def _choose_backup_location(self):
+        line_layer = self._current_line_layer()
+        suggested = self._custom_backup_path or default_backup_file_path(line_layer)
+        if suggested and not os.path.isabs(suggested):
+            home_docs = os.path.join(os.path.expanduser('~'), 'Documents')
+            base_dir = home_docs if os.path.isdir(home_docs) else os.path.expanduser('~')
+            suggested = os.path.join(base_dir, suggested)
+
+        chosen_path, _ = QFileDialog.getSaveFileName(
+            self,
+            'Select Backup GeoPackage Location',
+            suggested,
+            'GeoPackage (*.gpkg)',
+        )
+        if chosen_path:
+            if not chosen_path.lower().endswith('.gpkg'):
+                chosen_path += '.gpkg'
+            self._custom_backup_path = chosen_path
             self.clear_backup_dir_btn.setVisible(True)
             self._update_backup_and_autosave_state()
 
-    def _clear_custom_backup_dir(self):
-        self._custom_backup_dir = None
+    def _clear_custom_backup_location(self):
+        self._custom_backup_path = None
         self.clear_backup_dir_btn.setVisible(False)
         self._update_backup_and_autosave_state()
 
@@ -393,12 +496,14 @@ class PathSortingDockWidget(QDockWidget):
             point_layer,
             tolerance=self.tolerance_spin.value(),
             selected_only=self.selected_only_cb.isChecked(),
+            selected_points_only=self.selected_points_only_cb.isChecked(),
         )
         self._last_validation = val
 
         if val.total_points == 0:
             self.select_unmatched_btn.setVisible(False)
-            self.validation_label.setText('Point layer has 0 valid point features.')
+            scope_note = 'selected ' if self.selected_points_only_cb.isChecked() else ''
+            self.validation_label.setText(f'Point layer has 0 valid {scope_note}point features.')
             self.validation_frame.setStyleSheet(
                 'QFrame { border: 1px solid #e67700; border-radius: 4px; }'
             )
@@ -499,14 +604,16 @@ class PathSortingDockWidget(QDockWidget):
 
         create_backup = self.backup_cb.isChecked()
         if create_backup:
-            status = inspect_backup_destination(line_layer, custom_dir=self._custom_backup_dir)
+            status = inspect_backup_destination(
+                line_layer, custom_path=self._custom_backup_path
+            )
             if not status.writable:
                 QMessageBox.critical(
                     self,
                     'Path Sorting - Backup Error',
                     f'Cannot write GeoPackage backup:\n{status.reason}\n\n'
-                    'Please choose a writable local backup folder or uncheck '
-                    '"Create backup GeoPackage (.gpkg)".',
+                    'Please click "Change Backup Location..." to pick a local folder, '
+                    'or uncheck "Create backup GeoPackage (.gpkg)".',
                 )
                 return
 
@@ -543,9 +650,10 @@ class PathSortingDockWidget(QDockWidget):
             mode=self._current_mode(),
             tolerance=self.tolerance_spin.value(),
             selected_only=self.selected_only_cb.isChecked(),
+            selected_points_only=self.selected_points_only_cb.isChecked(),
             propagate=self.propagate_cb.isChecked(),
             create_backup=create_backup,
-            custom_backup_dir=self._custom_backup_dir,
+            custom_backup_path=self._custom_backup_path,
             auto_save=auto_save,
         )
 
@@ -570,7 +678,7 @@ class PathSortingDockWidget(QDockWidget):
             f'Status: {state_text}'
         )
         if res.backup_path:
-            summary += f'\nBackup: {os.path.basename(res.backup_path)}'
+            summary += f'\nBackup: {res.backup_path}'
         self.result_label.setText(summary)
 
         if self.iface and self.iface.messageBar():
@@ -649,9 +757,8 @@ class PathSortingDockWidget(QDockWidget):
                 backup_path = self._last_backup_path
 
         if not backup_path:
-            start_dir = self._custom_backup_dir or os.path.dirname(
-                line_layer.dataProvider().dataSourceUri().split('|', 1)[0]
-            )
+            suggested = self._custom_backup_path or default_backup_file_path(line_layer)
+            start_dir = os.path.dirname(suggested) if os.path.isabs(suggested) else ''
             backup_path, _ = QFileDialog.getOpenFileName(
                 self,
                 'Select Backup GeoPackage',

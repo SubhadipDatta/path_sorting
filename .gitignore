@@ -3,10 +3,11 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# Distribution / packaging
+# Distribution / packaging & local test data
 *.zip
 build/
 dist/
+sample_test_data/
 
 # Compiled Qt translations & editor files
 *.qm
