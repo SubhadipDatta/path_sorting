@@ -1,0 +1,676 @@
+# -*- coding: utf-8 -*-
+"""Dockable bottom-left panel UI for Path Sorting."""
+
+import os
+
+from qgis.PyQt.QtCore import Qt
+from qgis.PyQt.QtWidgets import (
+    QCheckBox,
+    QDockWidget,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFrame,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+from qgis.core import (
+    QgsLineSymbol,
+    QgsMarkerLineSymbolLayer,
+    QgsProject,
+    QgsSimpleMarkerSymbolLayer,
+    QgsSingleSymbolRenderer,
+    QgsUnitTypes,
+)
+from qgis.gui import QgsMapLayerComboBox
+
+from ..core.direction_sorter import (
+    DirectionMode,
+    inspect_backup_destination,
+    restore_from_gpkg_backup,
+    sort_line_directions,
+    validate_points_against_line_endpoints,
+)
+from ..core.qt_compat import (
+    dock_areas_all,
+    exec_widget,
+    map_layer_filter_line,
+    map_layer_filter_point,
+    message_level,
+    msgbox_buttons_yes_no,
+    msgbox_yes,
+)
+from .direction_visual import DirectionOptionCard
+
+
+class PathSortingDockWidget(QDockWidget):
+    """Movable dockable panel for configuring and running Path Sorting."""
+
+    def __init__(self, iface, parent=None):
+        super().__init__('Path Sorting', parent)
+        self.iface = iface
+        self.setObjectName('PathSortingDockWidget')
+        self.setAllowedAreas(dock_areas_all())
+
+        self._custom_backup_dir = None
+        self._last_backup_path = ''
+        self._last_backup_layer_id = ''
+        self._last_validation = None
+        self._saved_renderers = {}  # layer_id -> cloned QgsFeatureRenderer
+        self._connected_edit_layer = None
+
+        self._build_ui()
+        self._connect_signals()
+        self._refresh_all_states()
+
+    def _build_ui(self):
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(getattr(QFrame, 'Shape', QFrame).NoFrame)
+
+        container = QWidget(scroll)
+        main_layout = QVBoxLayout(container)
+        main_layout.setContentsMargins(8, 8, 8, 8)
+        main_layout.setSpacing(8)
+
+        # 1. Layer selection
+        layers_group = QGroupBox('Layers', container)
+        layers_layout = QVBoxLayout(layers_group)
+        layers_layout.setSpacing(6)
+
+        line_row = QHBoxLayout()
+        line_row.addWidget(QLabel('Line layer:', layers_group))
+        self.line_layer_combo = QgsMapLayerComboBox(layers_group)
+        self.line_layer_combo.setFilters(map_layer_filter_line())
+        self.line_layer_combo.setAllowEmptyLayer(True)
+        line_row.addWidget(self.line_layer_combo, 1)
+        layers_layout.addLayout(line_row)
+
+        point_row = QHBoxLayout()
+        point_row.addWidget(QLabel('Point layer:', layers_group))
+        self.point_layer_combo = QgsMapLayerComboBox(layers_group)
+        self.point_layer_combo.setFilters(map_layer_filter_point())
+        self.point_layer_combo.setAllowEmptyLayer(True)
+        point_row.addWidget(self.point_layer_combo, 1)
+        layers_layout.addLayout(point_row)
+
+        self.selected_only_cb = QCheckBox('Selected line features only', layers_group)
+        layers_layout.addWidget(self.selected_only_cb)
+
+        main_layout.addWidget(layers_group)
+
+        # 2. Endpoint validation banner
+        self.validation_frame = QFrame(container)
+        self.validation_frame.setFrameShape(getattr(QFrame, 'Shape', QFrame).StyledPanel)
+        val_layout = QVBoxLayout(self.validation_frame)
+        val_layout.setContentsMargins(8, 6, 8, 6)
+        val_layout.setSpacing(4)
+
+        self.validation_label = QLabel('Select a Line layer and a Point layer.', self.validation_frame)
+        self.validation_label.setWordWrap(True)
+        val_layout.addWidget(self.validation_label)
+
+        val_btn_row = QHBoxLayout()
+        self.recheck_btn = QPushButton('Re-check Endpoints', self.validation_frame)
+        self.select_unmatched_btn = QPushButton('Select Unmatched Points', self.validation_frame)
+        self.select_unmatched_btn.setVisible(False)
+        val_btn_row.addWidget(self.recheck_btn)
+        val_btn_row.addWidget(self.select_unmatched_btn)
+        val_btn_row.addStretch(1)
+        val_layout.addLayout(val_btn_row)
+
+        main_layout.addWidget(self.validation_frame)
+
+        # 3. Direction Mode with visual diagrams
+        dir_group = QGroupBox('Line Direction', container)
+        dir_layout = QVBoxLayout(dir_group)
+        dir_layout.setSpacing(6)
+
+        self.towards_card = DirectionOptionCard(
+            DirectionMode.TOWARDS_POINT,
+            'Towards Point (End at Point)',
+            'Line ends at the reference point. Reverses lines whose start touches the point.',
+            dir_group,
+        )
+        self.from_card = DirectionOptionCard(
+            DirectionMode.FROM_POINT,
+            'From Point (Start at Point)',
+            'Line starts at the reference point. Reverses lines whose end touches the point.',
+            dir_group,
+        )
+        self.towards_card.setChecked(True)
+
+        dir_layout.addWidget(self.towards_card)
+        dir_layout.addWidget(self.from_card)
+        main_layout.addWidget(dir_group)
+
+        # 4. Matching & preview options
+        opts_group = QGroupBox('Matching & Preview', container)
+        opts_layout = QVBoxLayout(opts_group)
+        opts_layout.setSpacing(5)
+
+        tol_row = QHBoxLayout()
+        tol_row.addWidget(QLabel('Endpoint tolerance:', opts_group))
+        self.tolerance_spin = QDoubleSpinBox(opts_group)
+        self.tolerance_spin.setDecimals(6)
+        self.tolerance_spin.setRange(0.0, 1000000.0)
+        self.tolerance_spin.setSingleStep(0.1)
+        self.tolerance_spin.setValue(0.0)
+        self.tolerance_spin.setToolTip(
+            'Distance tolerance (in line layer CRS units). 0 requires exact endpoint touch.'
+        )
+        tol_row.addWidget(self.tolerance_spin, 1)
+        self.tol_unit_label = QLabel('', opts_group)
+        tol_row.addWidget(self.tol_unit_label)
+        opts_layout.addLayout(tol_row)
+
+        self.propagate_cb = QCheckBox('Propagate along connected lines', opts_group)
+        self.propagate_cb.setToolTip(
+            'Also orient downstream/upstream lines connected end-to-end from anchored lines.'
+        )
+        opts_layout.addWidget(self.propagate_cb)
+
+        self.arrows_cb = QCheckBox('Show direction arrows on line layer', opts_group)
+        self.arrows_cb.setToolTip(
+            'Temporarily displays arrowheads on the line layer; uncheck to restore original style.'
+        )
+        opts_layout.addWidget(self.arrows_cb)
+
+        main_layout.addWidget(opts_group)
+
+        # 5. Backup & Save safety
+        backup_group = QGroupBox('Backup & Save Safety', container)
+        backup_layout = QVBoxLayout(backup_group)
+        backup_layout.setSpacing(5)
+
+        self.backup_cb = QCheckBox('Create backup GeoPackage (.gpkg) before editing', backup_group)
+        self.backup_cb.setChecked(True)
+        backup_layout.addWidget(self.backup_cb)
+
+        self.backup_status_label = QLabel('', backup_group)
+        self.backup_status_label.setWordWrap(True)
+        backup_layout.addWidget(self.backup_status_label)
+
+        folder_row = QHBoxLayout()
+        self.browse_backup_btn = QPushButton('Choose Backup Folder...', backup_group)
+        self.clear_backup_dir_btn = QPushButton('Use Layer Folder', backup_group)
+        self.clear_backup_dir_btn.setVisible(False)
+        folder_row.addWidget(self.browse_backup_btn)
+        folder_row.addWidget(self.clear_backup_dir_btn)
+        folder_row.addStretch(1)
+        backup_layout.addLayout(folder_row)
+
+        self.auto_save_cb = QCheckBox('Auto-save edits after run', backup_group)
+        self.auto_save_cb.setChecked(False)
+        self.auto_save_cb.setToolTip(
+            'Leave unchecked to keep layer in Edit Mode so you can inspect and Undo/Redo before saving.'
+        )
+        backup_layout.addWidget(self.auto_save_cb)
+
+        main_layout.addWidget(backup_group)
+
+        # 6. Action & Edit controls
+        self.run_btn = QPushButton('Run Path Sorting', container)
+        run_font = self.run_btn.font()
+        run_font.setBold(True)
+        self.run_btn.setFont(run_font)
+        self.run_btn.setMinimumHeight(32)
+        main_layout.addWidget(self.run_btn)
+
+        edit_row = QHBoxLayout()
+        self.undo_btn = QPushButton('Undo', container)
+        self.redo_btn = QPushButton('Redo', container)
+        self.save_btn = QPushButton('Save Edits', container)
+        self.restore_btn = QPushButton('Restore Backup', container)
+        edit_row.addWidget(self.undo_btn)
+        edit_row.addWidget(self.redo_btn)
+        edit_row.addWidget(self.save_btn)
+        edit_row.addWidget(self.restore_btn)
+        main_layout.addLayout(edit_row)
+
+        self.result_label = QLabel('', container)
+        self.result_label.setWordWrap(True)
+        main_layout.addWidget(self.result_label)
+
+        main_layout.addStretch(1)
+        scroll.setWidget(container)
+        self.setWidget(scroll)
+
+    def _connect_signals(self):
+        self.line_layer_combo.layerChanged.connect(self._on_line_layer_changed)
+        self.point_layer_combo.layerChanged.connect(self._on_inputs_changed)
+        self.selected_only_cb.toggled.connect(self._on_inputs_changed)
+        self.tolerance_spin.valueChanged.connect(self._on_inputs_changed)
+        self.recheck_btn.clicked.connect(self._run_validation)
+        self.select_unmatched_btn.clicked.connect(self._select_unmatched_points)
+
+        self.towards_card.selected.connect(self._on_direction_selected)
+        self.from_card.selected.connect(self._on_direction_selected)
+
+        self.arrows_cb.toggled.connect(self._on_arrows_toggled)
+        self.backup_cb.toggled.connect(self._update_backup_and_autosave_state)
+        self.browse_backup_btn.clicked.connect(self._choose_backup_folder)
+        self.clear_backup_dir_btn.clicked.connect(self._clear_custom_backup_dir)
+
+        self.run_btn.clicked.connect(self._on_run_clicked)
+        self.undo_btn.clicked.connect(self._on_undo_clicked)
+        self.redo_btn.clicked.connect(self._on_redo_clicked)
+        self.save_btn.clicked.connect(self._on_save_clicked)
+        self.restore_btn.clicked.connect(self._on_restore_clicked)
+
+    def _current_line_layer(self):
+        return self.line_layer_combo.currentLayer()
+
+    def _current_point_layer(self):
+        return self.point_layer_combo.currentLayer()
+
+    def _current_mode(self):
+        if self.from_card.isChecked():
+            return DirectionMode.FROM_POINT
+        return DirectionMode.TOWARDS_POINT
+
+    def _on_direction_selected(self, mode):
+        if mode == DirectionMode.TOWARDS_POINT:
+            if self.from_card.isChecked():
+                self.from_card.setChecked(False)
+        else:
+            if self.towards_card.isChecked():
+                self.towards_card.setChecked(False)
+
+    def _on_line_layer_changed(self, layer):
+        # Disconnect previous edit-buffer signals
+        if self._connected_edit_layer is not None:
+            try:
+                self._connected_edit_layer.editingStarted.disconnect(self._update_edit_buttons)
+                self._connected_edit_layer.editingStopped.disconnect(self._update_edit_buttons)
+                if self._connected_edit_layer.undoStack():
+                    self._connected_edit_layer.undoStack().indexChanged.disconnect(
+                        self._update_edit_buttons
+                    )
+            except (TypeError, RuntimeError):
+                pass
+            self._connected_edit_layer = None
+
+        if layer is not None and layer.isValid():
+            self._connected_edit_layer = layer
+            layer.editingStarted.connect(self._update_edit_buttons)
+            layer.editingStopped.connect(self._update_edit_buttons)
+            if layer.undoStack():
+                layer.undoStack().indexChanged.connect(self._update_edit_buttons)
+
+        self._custom_backup_dir = None
+        self.clear_backup_dir_btn.setVisible(False)
+        self._sync_arrow_checkbox_to_layer(layer)
+        self._refresh_all_states()
+
+    def _on_inputs_changed(self, *_args):
+        self._refresh_all_states()
+
+    def _refresh_all_states(self):
+        self._update_tolerance_unit()
+        self._update_backup_and_autosave_state()
+        self._run_validation()
+        self._update_edit_buttons()
+
+    def _update_tolerance_unit(self):
+        line_layer = self._current_line_layer()
+        if line_layer is not None and line_layer.isValid() and line_layer.crs().isValid():
+            unit_str = QgsUnitTypes.toAbbreviatedString(line_layer.crs().mapUnits())
+            self.tol_unit_label.setText(unit_str)
+        else:
+            self.tol_unit_label.setText('')
+
+    def _update_backup_and_autosave_state(self):
+        line_layer = self._current_line_layer()
+        if not self.backup_cb.isChecked():
+            self.backup_status_label.setText(
+                'Backup disabled. Layer will stay in Edit Mode (Auto-save disabled).'
+            )
+            self.backup_status_label.setStyleSheet('color: #b45309;')
+            self.auto_save_cb.setChecked(False)
+            self.auto_save_cb.setEnabled(False)
+            return
+
+        if line_layer is None or not line_layer.isValid():
+            self.backup_status_label.setText('Select a Line layer to verify backup folder.')
+            self.backup_status_label.setStyleSheet('')
+            self.auto_save_cb.setChecked(False)
+            self.auto_save_cb.setEnabled(False)
+            return
+
+        status = inspect_backup_destination(line_layer, custom_dir=self._custom_backup_dir)
+        if status.writable:
+            self.backup_status_label.setText(f'Backup folder: {status.target_dir}')
+            self.backup_status_label.setStyleSheet('color: #2b8a3e;')
+            self.auto_save_cb.setEnabled(True)
+        else:
+            self.backup_status_label.setText(
+                f'Backup unavailable: {status.reason} '
+                'Choose a local backup folder or uncheck Backup (Auto-save disabled).'
+            )
+            self.backup_status_label.setStyleSheet('color: #c92a2a;')
+            # Enforce user rule: if backup is not possible, keep unsaved & disable autosave
+            self.auto_save_cb.setChecked(False)
+            self.auto_save_cb.setEnabled(False)
+
+    def _choose_backup_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, 'Select Local Backup Folder')
+        if folder:
+            self._custom_backup_dir = folder
+            self.clear_backup_dir_btn.setVisible(True)
+            self._update_backup_and_autosave_state()
+
+    def _clear_custom_backup_dir(self):
+        self._custom_backup_dir = None
+        self.clear_backup_dir_btn.setVisible(False)
+        self._update_backup_and_autosave_state()
+
+    def _run_validation(self):
+        line_layer = self._current_line_layer()
+        point_layer = self._current_point_layer()
+
+        if (
+            line_layer is None
+            or point_layer is None
+            or not line_layer.isValid()
+            or not point_layer.isValid()
+        ):
+            self._last_validation = None
+            self.select_unmatched_btn.setVisible(False)
+            self.validation_label.setText('Select both a Line layer and a Point layer.')
+            self.validation_frame.setStyleSheet('')
+            self.run_btn.setEnabled(False)
+            return
+
+        self.run_btn.setEnabled(True)
+        val = validate_points_against_line_endpoints(
+            line_layer,
+            point_layer,
+            tolerance=self.tolerance_spin.value(),
+            selected_only=self.selected_only_cb.isChecked(),
+        )
+        self._last_validation = val
+
+        if val.total_points == 0:
+            self.select_unmatched_btn.setVisible(False)
+            self.validation_label.setText('Point layer has 0 valid point features.')
+            self.validation_frame.setStyleSheet(
+                'QFrame { border: 1px solid #e67700; border-radius: 4px; }'
+            )
+            return
+
+        if val.has_warnings:
+            parts = []
+            if val.has_unmatched_points:
+                unmatched = len(val.unmatched_point_ids)
+                parts.append(
+                    f'Warning: {unmatched} of {val.total_points} point(s) do NOT touch any '
+                    f'line endpoint ({len(val.segment_only_point_ids)} on line segment/middle, '
+                    f'{len(val.unconnected_point_ids)} unconnected). '
+                    'Only endpoint touches are used; unmatched points will be ignored.'
+                )
+            if val.ambiguous_line_ids:
+                parts.append(
+                    f'{len(val.ambiguous_line_ids)} line(s) touch points at BOTH endpoints '
+                    'and will be skipped.'
+                )
+            self.validation_label.setText('\n'.join(parts))
+            self.validation_frame.setStyleSheet(
+                'QFrame { border: 1px solid #e67700; border-radius: 4px; }'
+            )
+            self.select_unmatched_btn.setVisible(val.has_unmatched_points)
+        else:
+            self.validation_label.setText(
+                f'Ready: All {val.total_points} point(s) touch line endpoints.'
+            )
+            self.validation_frame.setStyleSheet(
+                'QFrame { border: 1px solid #2b8a3e; border-radius: 4px; }'
+            )
+            self.select_unmatched_btn.setVisible(False)
+
+    def _select_unmatched_points(self):
+        point_layer = self._current_point_layer()
+        if point_layer is None or self._last_validation is None:
+            return
+        ids = self._last_validation.unmatched_point_ids
+        point_layer.selectByIds(ids)
+        if self.iface and self.iface.mapCanvas():
+            self.iface.mapCanvas().zoomToSelected(point_layer)
+
+    def _sync_arrow_checkbox_to_layer(self, layer):
+        is_styled = layer is not None and layer.id() in self._saved_renderers
+        self.arrows_cb.blockSignals(True)
+        self.arrows_cb.setChecked(is_styled)
+        self.arrows_cb.blockSignals(False)
+
+    def _on_arrows_toggled(self, checked):
+        line_layer = self._current_line_layer()
+        if line_layer is None or not line_layer.isValid():
+            return
+
+        lid = line_layer.id()
+        if checked:
+            if lid not in self._saved_renderers and line_layer.renderer() is not None:
+                self._saved_renderers[lid] = line_layer.renderer().clone()
+            symbol = QgsLineSymbol.createSimple({'color': '#0b7285', 'width': '0.6'})
+            marker_layer = QgsMarkerLineSymbolLayer.create({
+                'placement': 'interval',
+                'interval': '15',
+            })
+            arrow_marker = QgsSimpleMarkerSymbolLayer.create({
+                'name': 'arrowhead',
+                'size': '3.5',
+                'color': '#d9480f',
+                'outline_color': '#ffffff',
+                'outline_width': '0.3',
+            })
+            marker_layer.subSymbol().changeSymbolLayer(0, arrow_marker)
+            symbol.appendSymbolLayer(marker_layer)
+            line_layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+        else:
+            prev = self._saved_renderers.pop(lid, None)
+            if prev is not None:
+                line_layer.setRenderer(prev)
+
+        line_layer.triggerRepaint()
+        if self.iface and self.iface.mapCanvas():
+            self.iface.mapCanvas().refresh()
+
+    def restore_all_renderers(self):
+        """Restore any temporarily styled layer renderers when unloading plugin."""
+        project = QgsProject.instance()
+        for lid, renderer in list(self._saved_renderers.items()):
+            layer = project.mapLayer(lid)
+            if layer is not None:
+                layer.setRenderer(renderer)
+                layer.triggerRepaint()
+        self._saved_renderers.clear()
+
+    def _on_run_clicked(self):
+        line_layer = self._current_line_layer()
+        point_layer = self._current_point_layer()
+        if line_layer is None or point_layer is None:
+            return
+
+        create_backup = self.backup_cb.isChecked()
+        if create_backup:
+            status = inspect_backup_destination(line_layer, custom_dir=self._custom_backup_dir)
+            if not status.writable:
+                QMessageBox.critical(
+                    self,
+                    'Path Sorting - Backup Error',
+                    f'Cannot write GeoPackage backup:\n{status.reason}\n\n'
+                    'Please choose a writable local backup folder or uncheck '
+                    '"Create backup GeoPackage (.gpkg)".',
+                )
+                return
+
+        self._run_validation()
+        val = self._last_validation
+        if val is not None and val.has_warnings:
+            warn_lines = []
+            if val.has_unmatched_points:
+                warn_lines.append(
+                    f'{len(val.unmatched_point_ids)} of {val.total_points} point(s) do not touch '
+                    f'any line endpoint ({len(val.segment_only_point_ids)} on line segments/middle, '
+                    f'{len(val.unconnected_point_ids)} unconnected).'
+                )
+                warn_lines.append(
+                    'Only endpoint touches are considered; unmatched points will be ignored.'
+                )
+            if val.ambiguous_line_ids:
+                warn_lines.append(
+                    f'{len(val.ambiguous_line_ids)} line(s) touch points at both endpoints and will be skipped.'
+                )
+            warn_lines.append('\nDo you want to continue?')
+            box = QMessageBox(self)
+            box.setIcon(getattr(QMessageBox, 'Icon', QMessageBox).Warning)
+            box.setWindowTitle('Path Sorting - Endpoint Warning')
+            box.setText('\n'.join(warn_lines))
+            box.setStandardButtons(msgbox_buttons_yes_no())
+            if exec_widget(box) != msgbox_yes():
+                return
+
+        auto_save = self.auto_save_cb.isChecked() and create_backup
+        res = sort_line_directions(
+            line_layer=line_layer,
+            point_layer=point_layer,
+            mode=self._current_mode(),
+            tolerance=self.tolerance_spin.value(),
+            selected_only=self.selected_only_cb.isChecked(),
+            propagate=self.propagate_cb.isChecked(),
+            create_backup=create_backup,
+            custom_backup_dir=self._custom_backup_dir,
+            auto_save=auto_save,
+        )
+
+        if res.error:
+            QMessageBox.critical(self, 'Path Sorting - Error', res.error)
+            return
+
+        if res.backup_path:
+            self._last_backup_path = res.backup_path
+            self._last_backup_layer_id = line_layer.id()
+
+        line_layer.triggerRepaint()
+        if self.iface and self.iface.mapCanvas():
+            self.iface.mapCanvas().refresh()
+
+        state_text = 'Saved to layer' if res.saved else 'Left in Edit Mode (unsaved - Undo/Redo available)'
+        summary = (
+            f'Checked: {res.checked_lines} | Reversed: {res.reversed_lines} '
+            f'(direct: {res.direct_reversed_lines}, propagated: {res.propagated_reversed_lines}) | '
+            f'Already aligned: {res.already_aligned_lines} | '
+            f'Skipped both-ends: {res.ambiguous_skipped_lines}\n'
+            f'Status: {state_text}'
+        )
+        if res.backup_path:
+            summary += f'\nBackup: {os.path.basename(res.backup_path)}'
+        self.result_label.setText(summary)
+
+        if self.iface and self.iface.messageBar():
+            msg = (
+                f'Reversed {res.reversed_lines} of {res.checked_lines} line(s).'
+                if res.reversed_lines > 0
+                else 'No line directions needed reversal.'
+            )
+            self.iface.messageBar().pushMessage(
+                'Path Sorting', msg, level=message_level('Info')
+            )
+
+        self._update_edit_buttons()
+
+    def _update_edit_buttons(self, *_args):
+        line_layer = self._current_line_layer()
+        editable = line_layer is not None and line_layer.isValid() and line_layer.isEditable()
+        stack = line_layer.undoStack() if editable else None
+
+        self.undo_btn.setEnabled(bool(stack and stack.canUndo()))
+        self.redo_btn.setEnabled(bool(stack and stack.canRedo()))
+        self.save_btn.setEnabled(editable)
+        self.restore_btn.setEnabled(line_layer is not None and line_layer.isValid())
+
+    def _on_undo_clicked(self):
+        line_layer = self._current_line_layer()
+        if line_layer and line_layer.isEditable() and line_layer.undoStack().canUndo():
+            line_layer.undoStack().undo()
+            line_layer.triggerRepaint()
+            if self.iface and self.iface.mapCanvas():
+                self.iface.mapCanvas().refresh()
+            self._update_edit_buttons()
+
+    def _on_redo_clicked(self):
+        line_layer = self._current_line_layer()
+        if line_layer and line_layer.isEditable() and line_layer.undoStack().canRedo():
+            line_layer.undoStack().redo()
+            line_layer.triggerRepaint()
+            if self.iface and self.iface.mapCanvas():
+                self.iface.mapCanvas().refresh()
+            self._update_edit_buttons()
+
+    def _on_save_clicked(self):
+        line_layer = self._current_line_layer()
+        if line_layer and line_layer.isEditable():
+            if line_layer.commitChanges():
+                self.result_label.setText(self.result_label.text() + '\nEdits saved.')
+                if self.iface and self.iface.messageBar():
+                    self.iface.messageBar().pushMessage(
+                        'Path Sorting', 'Layer edits saved.', level=message_level('Success')
+                    )
+            else:
+                errors = '; '.join(line_layer.commitErrors())
+                QMessageBox.critical(self, 'Path Sorting - Save Failed', errors)
+            self._update_edit_buttons()
+
+    def _on_restore_clicked(self):
+        line_layer = self._current_line_layer()
+        if line_layer is None or not line_layer.isValid():
+            return
+
+        backup_path = ''
+        if (
+            self._last_backup_path
+            and self._last_backup_layer_id == line_layer.id()
+            and os.path.isfile(self._last_backup_path)
+        ):
+            box = QMessageBox(self)
+            box.setIcon(getattr(QMessageBox, 'Icon', QMessageBox).Question)
+            box.setWindowTitle('Restore from Backup')
+            box.setText(
+                f'Restore geometries from latest backup?\n{self._last_backup_path}'
+            )
+            box.setStandardButtons(msgbox_buttons_yes_no())
+            if exec_widget(box) == msgbox_yes():
+                backup_path = self._last_backup_path
+
+        if not backup_path:
+            start_dir = self._custom_backup_dir or os.path.dirname(
+                line_layer.dataProvider().dataSourceUri().split('|', 1)[0]
+            )
+            backup_path, _ = QFileDialog.getOpenFileName(
+                self,
+                'Select Backup GeoPackage',
+                start_dir if os.path.isdir(start_dir) else '',
+                'GeoPackage (*.gpkg)',
+            )
+            if not backup_path:
+                return
+
+        count, err = restore_from_gpkg_backup(line_layer, backup_path, auto_save=False)
+        if err:
+            QMessageBox.critical(self, 'Path Sorting - Restore Error', err)
+            return
+
+        line_layer.triggerRepaint()
+        if self.iface and self.iface.mapCanvas():
+            self.iface.mapCanvas().refresh()
+        self.result_label.setText(
+            f'Restored {count} feature geometry(ies) from {os.path.basename(backup_path)} '
+            '(in Edit Mode - click Save Edits to commit).'
+        )
+        self._update_edit_buttons()

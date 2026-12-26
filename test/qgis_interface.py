@@ -196,12 +196,9 @@ class QgisInterface(QObject):
         return self._message_bar
 
     def addDockWidget(self, area, dock_widget):
-        """Add a dock widget to the main window.
+        """Add a dock widget to the main window."""
+        pass
 
-        :param area: Where in the ui the dock should be placed.
-        :type area:
-
-        :param dock_widget: A dock widget to add to the UI.
-        :type dock_widget: QDockWidget
-        """
+    def removeDockWidget(self, dock_widget):
+        """Remove a dock widget from the main window."""
         pass

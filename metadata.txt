@@ -6,12 +6,12 @@
 name=Path Sorting
 qgisMinimumVersion=3.0
 qgisMaximumVersion=4.99
-description=Reverses connected line features to ensure their end points are aligned with the corresponding point layer features.
-version=0.4
+description=Dockable QGIS 3 & 4 plugin to orient connected line features towards or away from reference points with endpoint validation and GeoPackage backup.
+version=0.5.0
 author=Subhadip Datta, Rakesh Kr. Giri
 email=mr.subhadip.work@gmail.com
 
-about=Path Sorting is a QGIS plugin designed to standardize the direction of connected line features using a reference point layer. It identifies lines connected to the specified point features and reverses their geometry when necessary, ensuring that the line end point connects to the point while the start point extends in the opposite direction. The plugin is particularly useful for organizing directional utility networks such as electrical, telephone, and other distribution systems.
+about=Path Sorting is a QGIS plugin designed to standardize the direction of connected line features using a reference point layer. Features a movable bottom-left dockable panel with visual direction diagrams ("Towards Point" or "From Point"), strict endpoint-only validation (warning on intermediate-segment or unconnected points), optional connected-line propagation, snapping tolerance, direction arrow preview, GeoPackage (.gpkg) backup and restore, and a Processing Toolbox algorithm. Supports both QGIS 3 and QGIS 4.
 
 tracker=https://github.com/SubhadipDatta/path_sorting/issues
 repository=https://github.com/SubhadipDatta/path_sorting
@@ -19,14 +19,15 @@ repository=https://github.com/SubhadipDatta/path_sorting
 
 # Recommended items:
 
-hasProcessingProvider=no
-# Uncomment the following line and add your changelog:
-# changelog=
+hasProcessingProvider=yes
+changelog=
+    0.5.0 - Add movable bottom-left dockable panel with visual direction diagrams, "Towards Point" and "From Point" modes, endpoint-only validation warnings, single-part & multi-part support, snapping tolerance, connected-line propagation, direction arrow preview, GeoPackage backup/restore, Undo/Redo edit safety, Processing Toolbox algorithm, and QGIS 3 + QGIS 4 compatibility.
+    0.4 - Explicit QGIS imports and updated metadata.
 
 # Tags are comma separated with spaces allowed
 tags=vector, line, point, direction, reverse, swap, network
 
-homepage=https://github.com/SubhadipDatta/path_sorting/wiki
+homepage=https://github.com/SubhadipDatta/path_sorting
 category=Vector
 icon=icon.png
 # experimental flag
@@ -35,14 +36,5 @@ experimental=False
 # deprecated flag (applies to the whole plugin, not just a single version)
 deprecated=False
 
-# Since QGIS 3.8, a comma separated list of plugins to be installed
-# (or upgraded) can be specified.
-# Check the documentation for more information.
-# plugin_dependencies=
-
-Category of the plugin: Raster, Vector, Database or Web
-# category=
-
 # If the plugin can run on QGIS Server.
 server=False
-
