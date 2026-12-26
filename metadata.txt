@@ -11,7 +11,7 @@ version=0.5.0
 author=Subhadip Datta, Rakesh Kr. Giri
 email=mr.subhadip.work@gmail.com
 
-about=Path Sorting is a QGIS plugin designed to standardize the direction of connected line features using a reference point layer. Features a movable bottom-left dockable panel with visual direction diagrams ("Towards Point" or "From Point"), strict endpoint-only validation (warning on intermediate-segment or unconnected points), optional connected-line propagation, snapping tolerance, direction arrow preview, GeoPackage (.gpkg) backup and restore, and a Processing Toolbox algorithm. Supports both QGIS 3 and QGIS 4.
+about=Path Sorting is a QGIS plugin designed to standardize the direction of connected line features using a reference point layer. Features a movable bottom-left dockable panel with visual direction diagrams ("Towards Point" or "From Point"), selected line and point filtering, strict endpoint-only validation (with Select & Zoom Unmatched guidance for intermediate-segment or unconnected points), snapping tolerance with GCS/PCS degree-vs-meter warning, Follow connected line chain (multi-hop), filled direction arrow preview, GeoPackage (.gpkg) backup and restore with Edit Mode safety, a built-in Help guide, and a Processing Toolbox algorithm. Supports both QGIS 3 and QGIS 4.
 
 tracker=https://github.com/SubhadipDatta/path_sorting/issues
 repository=https://github.com/SubhadipDatta/path_sorting
@@ -21,7 +21,7 @@ repository=https://github.com/SubhadipDatta/path_sorting
 
 hasProcessingProvider=yes
 changelog=
-    0.5.0 - Add movable bottom-left dockable panel with visual direction diagrams, "Towards Point" and "From Point" modes, endpoint-only validation warnings, single-part & multi-part support, snapping tolerance, connected-line propagation, direction arrow preview, GeoPackage backup/restore, Undo/Redo edit safety, Processing Toolbox algorithm, and QGIS 3 + QGIS 4 compatibility.
+    0.5.0 - Add movable bottom-left dockable panel with new icon, direct Vector menu & toolbar toggle, built-in Help guide, visual option diagrams ("Towards Point" and "From Point", tolerance, chained lines, arrows, backup), selected line & point feature filters, endpoint-only validation with Select & Zoom Unmatched, GCS/PCS tolerance warning, single-part & multi-part support, GeoPackage backup/restore with Auto-save guard, Undo/Redo edit safety, Processing Toolbox algorithm, and QGIS 3 + QGIS 4 compatibility.
     0.4 - Explicit QGIS imports and updated metadata.
 
 # Tags are comma separated with spaces allowed
